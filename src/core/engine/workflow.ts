@@ -138,7 +138,8 @@ export class Workflow {
       xdgDataHome === undefined || xdgDataHome === ''
         ? join(homedir(), '.local', 'share')
         : xdgDataHome;
-    const runDir = join(dataHome, 'heimdall', 'runs', randomUUID());
+    const runId = randomUUID();
+    const runDir = join(dataHome, 'heimdall', 'runs', runId);
     const sessionDir = join(runDir, 'session');
 
     let result: WorkflowResult | undefined;
@@ -163,6 +164,8 @@ export class Workflow {
         },
         emitter,
         signal: options.signal,
+        runId,
+        scopePath: [],
       });
 
       // Preserve the run dir on failure so session artifacts remain available

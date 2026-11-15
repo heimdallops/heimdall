@@ -123,6 +123,10 @@ export interface NodeRunOptions {
   platform?: PlatformRuntime | undefined;
   emitter: EngineEmitter;
   signal: AbortSignal;
+  // Engine-only identity; not CEL bindings.
+  runId: string;
+  // Enclosing scoped nodes outermost first, then this node: `id`, or `id[iteration]` for a loop.
+  instancePath: readonly string[];
 }
 
 export interface BaseNodeData {

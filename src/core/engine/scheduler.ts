@@ -21,6 +21,9 @@ export interface SchedulerOptions {
   // External cancellation signal (e.g. a LoopNode's attempt signal). When it fires, the scheduler
   // stops dispatching, drains in-flight nodes through the grace period, and aborts node runs.
   signal?: AbortSignal | undefined;
+  runId: string;
+  // Instance path segments of the scoped nodes enclosing this node list; empty at the top level.
+  scopePath: readonly string[];
 }
 
 export interface SchedulerResult {
@@ -157,7 +160,7 @@ export const runScheduler = async (
   ctx: ExecutionContext,
   options: SchedulerOptions
 ): Promise<SchedulerResult> => {
-  const { platform, emitter } = options;
+  const { platform, emitter, runId, scopePath } = options;
   const externalSignal = options.signal;
 
   // Mutable needs map — shared by reference across all concurrent dispatches so nodes always see the latest completed results
@@ -207,6 +210,8 @@ export const runScheduler = async (
       platform,
       emitter,
       signal,
+      runId,
+      instancePath: [...scopePath, node.id],
     });
 
     const promise = runWithRetry(node, nodeRunSignal, buildOptions).then((result) => {
