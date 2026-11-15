@@ -38,10 +38,6 @@ export interface WorkflowCompletedEvent {
   success: boolean;
 }
 
-export interface WorktreeDirtyEvent {
-  worktreePath: string;
-}
-
 export interface ApprovalResult {
   approved: boolean;
   feedback?: string | undefined;
@@ -63,7 +59,6 @@ export interface EngineEventMap {
   node_failed: [NodeFailedEvent];
   workflow_exited: [WorkflowExitedEvent];
   workflow_completed: [WorkflowCompletedEvent];
-  worktree_dirty: [WorktreeDirtyEvent];
   approval_requested: [ApprovalRequestedEvent];
 }
 
