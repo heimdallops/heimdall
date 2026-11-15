@@ -19,6 +19,14 @@ Heimdall ships as a self-contained binary for macOS (Apple silicon and Intel), L
 
 Agent nodes run through [Claude Code](https://github.com/anthropics/claude-code), so the binary needs Claude Code installed and `claude` on your `PATH`. To use a `claude` that isn't on `PATH`, set `claudeCodeExecutable` in your heimdall config file or the `HEIMDALL_CLAUDE_CODE_EXECUTABLE` environment variable to its path. The npm package bundles its own Claude Code and doesn't need this.
 
+### Requirements
+
+Heimdall has no external dependencies. Some optional features require additional tools on your `PATH`.
+
+#### Worktree isolation
+
+- `git` >= 2.36
+
 ### Homebrew (macOS)
 
 ```sh
