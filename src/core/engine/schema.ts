@@ -166,6 +166,17 @@ export const LoopNodeSchema = BaseNodeSchema.extend({
     }),
 });
 
+export const WorktreeNodeSchema = BaseNodeSchema.extend({
+  worktree: z.object({
+    branch: z.string(),
+    base_ref: z.string().optional(),
+    name: z.string().optional(),
+    dir: z.string().optional(),
+    nodes: z.array(NodeSchema).min(1),
+    outputs: z.record(z.string(), z.string()).optional(),
+  }),
+});
+
 export type BashNode = z.infer<typeof BashNodeSchema>;
 export type AgenticBaseNode = z.infer<typeof AgenticBaseNodeSchema>;
 export type AgentNode = z.infer<typeof AgentNodeSchema>;

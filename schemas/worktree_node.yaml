@@ -1,0 +1,106 @@
+$schema: 'https://json-schema.org/draft/2020-12/schema'
+description: Runs a series of nodes inside an isolated git worktree created for them.
+allOf:
+  - $ref: node.yaml
+  - type: object
+    properties:
+      worktree:
+        type: object
+        description: >-
+          Create a git worktree of the repository containing this node's working directory, then
+          run the body nodes with the worktree root as their working directory. Requires
+          git >= 2.36.
+        properties:
+          branch:
+            type: string
+            title: Branch to create for the worktree
+            description: |-
+              Supports ${{ }} interpolation, evaluated at entry — see
+              `schemas/expression_context.yaml`. The node fails if the branch already exists or
+              the value resolves to an empty string. The branch remains after the node finishes.
+          base_ref:
+            type: string
+            title: Commit the worktree, and its branch, start from
+            description: >-
+              Any commit-ish the local repository can resolve: a branch, tag, remote-tracking ref
+              or commit SHA. Defaults to the current HEAD of the node's working directory. Nothing
+              is fetched; the node fails if the ref does not resolve. Supports ${{ }}
+              interpolation, evaluated at entry.
+          name:
+            type: string
+            title: Directory name of the worktree within its base directory
+            description: >-
+              Must resolve to a single path segment. Defaults to a generated name that is unique
+              per node, loop iteration and run. The node fails if the directory is not empty or is
+              already a worktree. Supports ${{ }} interpolation, evaluated at entry.
+          dir:
+            type: string
+            title: Base directory the worktree is created in
+            description: >-
+              Defaults to a per-repository directory under Heimdall's data directory, outside the
+              repository's working tree. A relative path resolves against the node's working
+              directory. Supports ${{ }} interpolation, evaluated at entry.
+          nodes:
+            type: array
+            title: Nodes run inside the worktree
+            description: >-
+              What this worktree adds to its scope entry is in `worktree_scope_entry` below. A
+              break_node directly in this list ends the body early and the worktree node still
+              completes.
+            items:
+              $ref: node_union.yaml
+            minItems: 1
+          outputs:
+            type: object
+            title: Values exposed to downstream nodes after the body completes
+            description: |-
+              Each key becomes a field read downstream as `self.needs.<worktree_id>.output.<key>`.
+              Values are CEL expressions evaluated at a checkpoint once the body has completed —
+              see `schemas/expression_context.yaml` and `worktree_self_at_checkpoint` below. Not
+              evaluated when the body fails.
+            additionalProperties:
+              type: string
+              description: A CEL expression. Guard a node that may not have run with has().
+              examples:
+                - "has(self.nodes.test) ? self.nodes.test.output : 'skipped'"
+        required:
+          - branch
+          - nodes
+    required:
+      - worktree
+$defs:
+  worktree_attributes:
+    type: object
+    title: What identifies the worktree this node created
+    properties:
+      path:
+        type: string
+        title: Absolute path of the worktree root
+      branch:
+        type: string
+        title: Branch the worktree was created on
+      base_commit:
+        type: string
+        title: SHA of the commit the worktree was created at
+        description: Does not move as the body commits.
+    required:
+      - path
+      - branch
+      - base_commit
+  worktree_self_at_checkpoint:
+    title: What self carries at this worktree's outputs expressions
+    description: >-
+      Everything a checkpoint binds — see `schemas/expression_context.yaml` — plus this worktree's
+      attributes. After a break in the body, `self.nodes` holds only the body nodes that completed
+      before it.
+    allOf:
+      - $ref: 'expression_context.yaml#/$defs/self_at_checkpoint'
+      - $ref: '#/$defs/worktree_attributes'
+  worktree_scope_entry:
+    title: What this worktree exposes to the nodes inside its body, keyed by its own id
+    description: >-
+      Everything a scope entry carries — see `schemas/expression_context.yaml` — plus this
+      worktree's attributes.
+    allOf:
+      - $ref: 'expression_context.yaml#/$defs/scope_entry'
+      - $ref: '#/$defs/worktree_attributes'

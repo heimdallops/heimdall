@@ -309,6 +309,7 @@ describe('extendScope', () => {
     const next = extendScope(parent, 'inner', {
       needs: new Map(),
       path: '/work',
+      branch: 'feature/x',
       base_commit: 'abc123',
     } satisfies WorktreeScopeEntry);
 
@@ -322,6 +323,7 @@ describe('extendScope', () => {
     const outerScopes = extendScope(new Map(), 'outer', {
       needs: new Map(),
       path: '/outer',
+      branch: 'feature/x',
       base_commit: 'abc123',
     } satisfies WorktreeScopeEntry);
     const innerScopes = extendScope(outerScopes, 'inner', {

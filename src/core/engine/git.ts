@@ -70,6 +70,28 @@ export const isGitRepository = async (cwd: string, options: GitOptions = {}): Pr
 };
 
 /**
+ * Absolute path of the git directory shared by every worktree of the repository containing `cwd`.
+ *
+ * @throws EngineError `ENGINE_GIT_NOT_A_REPOSITORY` when `cwd` is not inside a repository.
+ */
+export const repoCommonDir = async (cwd: string, options: GitOptions = {}): Promise<string> => {
+  const result = await runGit(
+    cwd,
+    ['rev-parse', '--path-format=absolute', '--git-common-dir'],
+    options.signal
+  );
+
+  if (result.exitCode !== 0) {
+    throw new EngineError(
+      `Not a git repository: '${cwd}': ${failureDetail(result)}`,
+      'ENGINE_GIT_NOT_A_REPOSITORY'
+    );
+  }
+
+  return result.stdout.trim();
+};
+
+/**
  * Root of the working tree containing `cwd`.
  *
  * @throws EngineError `ENGINE_GIT_NOT_A_REPOSITORY` when `cwd` is not inside a repository.
