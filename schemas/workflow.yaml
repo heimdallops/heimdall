@@ -1,5 +1,5 @@
 $schema: 'https://json-schema.org/draft/2020-12/schema'
-description: Root schema for a Heimdall workflow definition. A workflow is a named, versioned graph of nodes that Heimdall executes in dependency order, optionally within an isolated git worktree.
+description: Root schema for a Heimdall workflow definition. A workflow is a named, versioned graph of nodes that Heimdall executes in dependency order.
 type: object
 properties:
   version:
@@ -81,8 +81,6 @@ properties:
         - type: number
         - type: integer
         - type: boolean
-  workspace:
-    $ref: workspace.yaml
   nodes:
     type: array
     description: List of nodes that make up this workflow.
