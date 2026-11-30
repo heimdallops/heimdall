@@ -4,42 +4,6 @@ import type { HeimdallEvent } from './events.ts';
 
 export type NodeResult = Record<string, unknown>;
 
-export interface NodeStartedEvent {
-  nodeId: string;
-  nodeName: string;
-}
-
-export interface NodeCompletedEvent {
-  nodeId: string;
-  nodeName: string;
-  result: NodeResult;
-}
-
-export interface NodeSkippedEvent {
-  nodeId: string;
-  nodeName: string;
-}
-
-export interface NodeCancelledEvent {
-  nodeId: string;
-  nodeName: string;
-}
-
-export interface NodeFailedEvent {
-  nodeId: string;
-  nodeName: string;
-  error: unknown;
-}
-
-export interface WorkflowExitedEvent {
-  reason?: string | undefined;
-  failure: boolean;
-}
-
-export interface WorkflowCompletedEvent {
-  success: boolean;
-}
-
 export interface WorktreeDirtyEvent {
   worktreePath: string;
 }
@@ -57,15 +21,10 @@ export interface ApprovalRequestedEvent {
   resolve: (result: ApprovalResult) => void;
 }
 
+// `event` carries every run event, stamped by the EventPublisher. The other channels are the
+// interactive approval handshake, whose callback can't be serialized, and the worktree_dirty notice.
 export interface EngineEventMap {
   event: [HeimdallEvent];
-  node_started: [NodeStartedEvent];
-  node_completed: [NodeCompletedEvent];
-  node_skipped: [NodeSkippedEvent];
-  node_cancelled: [NodeCancelledEvent];
-  node_failed: [NodeFailedEvent];
-  workflow_exited: [WorkflowExitedEvent];
-  workflow_completed: [WorkflowCompletedEvent];
   worktree_dirty: [WorktreeDirtyEvent];
   approval_requested: [ApprovalRequestedEvent];
 }
