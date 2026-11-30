@@ -11,6 +11,10 @@ export type {
   NodeStartedEvent,
   WorkflowCompletedEvent,
   WorkflowExitedEvent,
+  WorktreeCleanupFailedEvent,
+  WorktreePreservationReason,
+  WorktreePreservedEvent,
+  WorktreeRemovedEvent,
 } from './emitter.ts';
 export { createEngineEmitter } from './emitter.ts';
 export { EngineConfigError, EngineError, EngineValidationError } from './errors.ts';

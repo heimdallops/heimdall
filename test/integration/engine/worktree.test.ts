@@ -7,6 +7,11 @@ import { execa } from 'execa';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { NodeResult } from '../../../src/core/engine/emitter.ts';
+import type {
+  WorktreeCleanupFailedEvent,
+  WorktreePreservedEvent,
+  WorktreeRemovedEvent,
+} from '../../../src/core/engine/emitter.ts';
 import { createEngineEmitter } from '../../../src/core/engine/emitter.ts';
 import { EngineError } from '../../../src/core/engine/errors.ts';
 import type { PlatformAdapter, PlatformStream } from '../../../src/core/engine/nodes/base.ts';
@@ -80,6 +85,9 @@ interface RunOutcome {
   completed: Map<string, NodeResult>;
   failed: Map<string, unknown>;
   started: string[];
+  removed: WorktreeRemovedEvent[];
+  preserved: WorktreePreservedEvent[];
+  cleanupFailed: WorktreeCleanupFailedEvent[];
 }
 
 const runWorkflow = async (
@@ -91,15 +99,21 @@ const runWorkflow = async (
   const completed = new Map<string, NodeResult>();
   const failed = new Map<string, unknown>();
   const started: string[] = [];
+  const removed: WorktreeRemovedEvent[] = [];
+  const preserved: WorktreePreservedEvent[] = [];
+  const cleanupFailed: WorktreeCleanupFailedEvent[] = [];
 
   emitter.on('node_started', (event) => started.push(event.nodeId));
   emitter.on('node_completed', (event) => completed.set(event.nodeId, event.result));
   emitter.on('node_failed', (event) => failed.set(event.nodeId, event.error));
+  emitter.on('worktree_removed', (event) => removed.push(event));
+  emitter.on('worktree_preserved', (event) => preserved.push(event));
+  emitter.on('worktree_cleanup_failed', (event) => cleanupFailed.push(event));
 
   const workflow = await Workflow.from(yaml);
   const result = await workflow.run({ inputs: {}, cwd, emitter, ...options });
 
-  return { result, completed, failed, started };
+  return { result, completed, failed, started, removed, preserved, cleanupFailed };
 };
 
 /** Every engine error code along an error's cause chain, outermost first. */
@@ -114,6 +128,13 @@ const errorCodes = (error: unknown): string[] => {
 
   return codes;
 };
+
+/** One label per worktree event fired, so a test also proves no other event fired. */
+const worktreeEvents = (outcome: RunOutcome): string[] => [
+  ...outcome.removed.map(() => 'removed'),
+  ...outcome.preserved.map((event) => `preserved:${event.reason}`),
+  ...outcome.cleanupFailed.map(() => 'cleanup_failed'),
+];
 
 const outputOf = (outcome: RunOutcome, nodeId: string): unknown =>
   outcome.completed.get(nodeId)?.['output'];
@@ -197,6 +218,7 @@ nodes:
   - id: wt
     worktree:
       branch: feature/placed
+      cleanup: false
       nodes:
         - id: noop
           bash: 'true'
@@ -246,6 +268,7 @@ nodes:
   - id: wt
     worktree:
       branch: feature/cwd
+      cleanup: false
       nodes:
         - id: where
           bash: printf '%s' "$(pwd -P)" > "$HEIMDALL_OUTPUT"
@@ -264,6 +287,7 @@ nodes:
   - id: wt
     worktree:
       branch: feature/loop
+      cleanup: false
       nodes:
         - id: repeat
           loop:
@@ -325,6 +349,7 @@ nodes:
   - id: wt
     worktree:
       branch: feature/scoped
+      cleanup: false
       nodes:
         - id: read
           bash: printf '%s' "\${{ scopes.wt.path }}|\${{ scopes.wt.branch }}|\${{ scopes.wt.base_commit }}" > "$HEIMDALL_OUTPUT"
@@ -389,6 +414,7 @@ nodes:
   - id: wt
     worktree:
       branch: feature/result
+      cleanup: false
       outputs:
         report: self.nodes.commit.output
         base: self.base_commit
@@ -488,6 +514,7 @@ nodes:
   - id: wt
     worktree:
       branch: feature/from-tag
+      cleanup: false
       base_ref: v1
       nodes:
         - id: read
@@ -583,6 +610,7 @@ nodes:
   - id: wt
     worktree:
       branch: feature/named
+      cleanup: false
       name: build-\${{ vars.ticket }}
       nodes:
         - id: body
@@ -649,6 +677,7 @@ nodes:
   - id: wt
     worktree:
       branch: feature/dir-override
+      cleanup: false
       dir: ../elsewhere
       name: leaf
       nodes:
@@ -670,6 +699,7 @@ nodes:
   - id: wt
     worktree:
       branch: feature/absolute-dir
+      cleanup: false
       dir: ${base}
       name: leaf
       nodes:
@@ -694,6 +724,7 @@ nodes:
         - id: wt
           worktree:
             branch: feature/iteration-\${{ scopes.repeat.index }}
+            cleanup: false
             nodes:
               - id: body
                 bash: 'true'
@@ -713,6 +744,7 @@ nodes:
   - id: wt
     worktree:
       branch: ${branch}
+      cleanup: false
       nodes:
         - id: body
           bash: 'true'
@@ -849,6 +881,765 @@ nodes:
 
       expect(outcome.result).toEqual({ success: false, exitReason: 'cannot continue' });
       expect(await isLocked(repo, join(worktreesDir(repo), 'failing-exit'))).toBe(true);
+    });
+  });
+
+  describe('cleanup', () => {
+    const cleanupPath = (repo: string): string => join(worktreesDir(repo), 'cleanup');
+
+    describe('on success', () => {
+      it('removes a clean worktree by default, keeps its branch and commits, and reports an empty path', async () => {
+        const repo = await initRepo();
+        const base = await git(repo, 'rev-parse', 'HEAD');
+        const yaml = `
+name: cleanup
+nodes:
+  - id: wt
+    worktree:
+      branch: feature/cleanup
+      name: cleanup
+      outputs:
+        report: self.nodes.body.output
+      nodes:
+        - id: body
+          bash: |
+            echo work > work.txt
+            git add -A
+            git commit --quiet -m work
+            printf 'done' > "$HEIMDALL_OUTPUT"
+  - id: after
+    depends_on: [wt]
+    bash: printf '%s' "\${{ self.needs.wt.removed }}|\${{ self.needs.wt.path }}|\${{ self.needs.wt.output.report }}" > "$HEIMDALL_OUTPUT"
+`;
+
+        const outcome = await runWorkflow(yaml, repo);
+
+        const branchTip = await git(repo, 'rev-parse', 'feature/cleanup');
+        expect(outcome.completed.get('wt')).toEqual({
+          branch: 'feature/cleanup',
+          head: branchTip,
+          path: '',
+          removed: true,
+          output: { report: 'done' },
+        });
+        expect(branchTip).not.toBe(base);
+        expect(await git(repo, 'show', 'feature/cleanup:work.txt')).toBe('work');
+        expect(await registeredWorktrees(repo)).toEqual([]);
+        await expect(readdir(cleanupPath(repo))).rejects.toMatchObject({ code: 'ENOENT' });
+        expect(outputOf(outcome, 'after')).toBe('true||done');
+        expect(outcome.removed).toMatchObject([
+          { nodeId: 'wt', path: cleanupPath(repo), branch: 'feature/cleanup' },
+        ]);
+        expect(worktreeEvents(outcome)).toEqual(['removed']);
+      });
+
+      it('keeps the worktree, unlocked and with its path, when cleanup is false', async () => {
+        const repo = await initRepo();
+        const yaml = `
+name: cleanup
+nodes:
+  - id: wt
+    worktree:
+      branch: feature/cleanup
+      name: cleanup
+      cleanup: false
+      nodes:
+        - id: body
+          bash: echo work > work.txt
+`;
+
+        const outcome = await runWorkflow(yaml, repo);
+
+        expect(outcome.result.success).toBe(true);
+        expect(outcome.completed.get('wt')).toMatchObject({
+          path: cleanupPath(repo),
+          removed: false,
+        });
+        expect(await readFile(join(cleanupPath(repo), 'work.txt'), 'utf8')).toBe('work\n');
+        expect(await isLocked(repo, cleanupPath(repo))).toBe(false);
+        expect(outcome.preserved).toMatchObject([
+          { nodeId: 'wt', path: cleanupPath(repo), branch: 'feature/cleanup' },
+        ]);
+        expect(worktreeEvents(outcome)).toEqual(['preserved:requested']);
+      });
+
+      it.each([
+        ['remove', ['removed'], false],
+        ['keep', ['preserved:requested'], true],
+      ])(
+        'decides from a cleanup expression over the body results when the body outputs %s',
+        async (verdict, events, kept) => {
+          const repo = await initRepo();
+          const yaml = `
+name: cleanup
+nodes:
+  - id: wt
+    worktree:
+      branch: feature/cleanup
+      name: cleanup
+      cleanup: "self.nodes.body.output == 'remove'"
+      nodes:
+        - id: body
+          bash: printf '${verdict}' > "$HEIMDALL_OUTPUT"
+`;
+
+          const outcome = await runWorkflow(yaml, repo);
+
+          expect(outcome.result.success).toBe(true);
+          expect(worktreeEvents(outcome)).toEqual(events);
+          expect(await registeredWorktrees(repo)).toEqual(kept ? [cleanupPath(repo)] : []);
+        }
+      );
+
+      it.each([
+        ['a modified tracked file', 'echo changed > tracked.txt', 'tracked.txt'],
+        ['an untracked file', 'echo new > new.txt', 'new.txt'],
+      ])(
+        'keeps the worktree unlocked, with reason dirty, when the body leaves %s',
+        async (_label, bash, filename) => {
+          const repo = await initRepo();
+          const yaml = `
+name: cleanup
+nodes:
+  - id: wt
+    worktree:
+      branch: feature/cleanup
+      name: cleanup
+      nodes:
+        - id: body
+          bash: ${bash}
+`;
+
+          const outcome = await runWorkflow(yaml, repo);
+
+          expect(outcome.result.success).toBe(true);
+          expect(outcome.completed.get('wt')).toMatchObject({
+            path: cleanupPath(repo),
+            removed: false,
+          });
+          expect(await readdir(cleanupPath(repo))).toContain(filename);
+          expect(await isLocked(repo, cleanupPath(repo))).toBe(false);
+          expect(worktreeEvents(outcome)).toEqual(['preserved:dirty']);
+        }
+      );
+
+      it('treats an ignored file as clean and removes the worktree', async () => {
+        const repo = await initRepo();
+        await commitFile(repo, '.gitignore', '*.log\n');
+        const yaml = `
+name: cleanup
+nodes:
+  - id: wt
+    worktree:
+      branch: feature/cleanup
+      name: cleanup
+      nodes:
+        - id: body
+          bash: echo noise > build.log
+`;
+
+        const outcome = await runWorkflow(yaml, repo);
+
+        expect(outcome.completed.get('wt')).toMatchObject({ path: '', removed: true });
+        expect(await registeredWorktrees(repo)).toEqual([]);
+        expect(worktreeEvents(outcome)).toEqual(['removed']);
+      });
+
+      it.each([
+        ['true', 'true'],
+        ['a CEL expression that is true', '"1 == 1"'],
+      ])('removes a dirty worktree when force_cleanup is %s', async (_label, forceCleanup) => {
+        const repo = await initRepo();
+        const yaml = `
+name: cleanup
+nodes:
+  - id: wt
+    worktree:
+      branch: feature/cleanup
+      name: cleanup
+      force_cleanup: ${forceCleanup}
+      nodes:
+        - id: body
+          bash: echo new > new.txt
+`;
+
+        const outcome = await runWorkflow(yaml, repo);
+
+        expect(outcome.completed.get('wt')).toMatchObject({ path: '', removed: true });
+        expect(await registeredWorktrees(repo)).toEqual([]);
+        expect(worktreeEvents(outcome)).toEqual(['removed']);
+      });
+
+      it.each([
+        ['with force_cleanup false', 'false'],
+        ['with an unusable force_cleanup expression', '"self.nodes.missing.output"'],
+      ])(
+        'keeps a dirty worktree with reason requested, not dirty, when cleanup is false %s',
+        async (_label, forceCleanup) => {
+          const repo = await initRepo();
+          const yaml = `
+name: cleanup
+nodes:
+  - id: wt
+    worktree:
+      branch: feature/cleanup
+      name: cleanup
+      cleanup: false
+      force_cleanup: ${forceCleanup}
+      nodes:
+        - id: body
+          bash: echo new > new.txt
+`;
+
+          const outcome = await runWorkflow(yaml, repo);
+
+          expect(outcome.result.success).toBe(true);
+          expect(outcome.completed.get('wt')).toMatchObject({ removed: false });
+          expect(await isLocked(repo, cleanupPath(repo))).toBe(false);
+          expect(worktreeEvents(outcome)).toEqual(['preserved:requested']);
+        }
+      );
+
+      it('removes a clean worktree without reading an unusable force_cleanup expression', async () => {
+        const repo = await initRepo();
+        const yaml = `
+name: cleanup
+nodes:
+  - id: wt
+    worktree:
+      branch: feature/cleanup
+      name: cleanup
+      force_cleanup: "self.nodes.missing.output"
+      nodes:
+        - id: body
+          bash: echo ok
+`;
+
+        const outcome = await runWorkflow(yaml, repo);
+
+        expect(outcome.result.success).toBe(true);
+        expect(outcome.completed.get('wt')).toMatchObject({ path: '', removed: true });
+        expect(await registeredWorktrees(repo)).toEqual([]);
+        expect(worktreeEvents(outcome)).toEqual(['removed']);
+      });
+
+      it('keeps a dirty worktree when a force_cleanup expression is false', async () => {
+        const repo = await initRepo();
+        const yaml = `
+name: cleanup
+nodes:
+  - id: wt
+    worktree:
+      branch: feature/cleanup
+      name: cleanup
+      force_cleanup: "1 == 2"
+      nodes:
+        - id: body
+          bash: echo new > new.txt
+`;
+
+        const outcome = await runWorkflow(yaml, repo);
+
+        expect(outcome.completed.get('wt')).toMatchObject({ removed: false });
+        expect(worktreeEvents(outcome)).toEqual(['preserved:dirty']);
+      });
+
+      it('removes the worktree when the body ends with a break', async () => {
+        const repo = await initRepo();
+        const yaml = `
+name: cleanup
+nodes:
+  - id: wt
+    worktree:
+      branch: feature/cleanup
+      name: cleanup
+      nodes:
+        - id: stop
+          break:
+`;
+
+        const outcome = await runWorkflow(yaml, repo);
+
+        expect(outcome.result.success).toBe(true);
+        expect(outcome.completed.get('wt')).toMatchObject({ path: '', removed: true });
+        expect(worktreeEvents(outcome)).toEqual(['removed']);
+      });
+
+      it('removes the worktree and ends the workflow successfully when the body exits without failure', async () => {
+        const repo = await initRepo();
+        const yaml = `
+name: cleanup
+nodes:
+  - id: wt
+    worktree:
+      branch: feature/cleanup
+      name: cleanup
+      nodes:
+        - id: done
+          exit:
+            reason: nothing to do
+            failure: false
+`;
+
+        const outcome = await runWorkflow(yaml, repo);
+
+        expect(outcome.result).toEqual({ success: true, exitReason: 'nothing to do' });
+        expect(await registeredWorktrees(repo)).toEqual([]);
+        expect(worktreeEvents(outcome)).toEqual(['removed']);
+      });
+
+      it('keeps a non-failing exit worktree unlocked when cleanup is false', async () => {
+        const repo = await initRepo();
+        const yaml = `
+name: cleanup
+nodes:
+  - id: wt
+    worktree:
+      branch: feature/cleanup
+      name: cleanup
+      cleanup: false
+      nodes:
+        - id: done
+          exit:
+            reason: nothing to do
+            failure: false
+`;
+
+        const outcome = await runWorkflow(yaml, repo);
+
+        expect(outcome.result).toEqual({ success: true, exitReason: 'nothing to do' });
+        expect(await isLocked(repo, cleanupPath(repo))).toBe(false);
+        expect(worktreeEvents(outcome)).toEqual(['preserved:requested']);
+      });
+
+      it('counts a worktree directory the body deleted as clean, deregisters it, and reports the branch tip as head', async () => {
+        const repo = await initRepo();
+        const yaml = `
+name: cleanup
+nodes:
+  - id: wt
+    worktree:
+      branch: feature/cleanup
+      name: cleanup
+      nodes:
+        - id: body
+          bash: |
+            echo work > work.txt
+            git add -A
+            git commit --quiet -m work
+            root="$(pwd -P)"
+            cd /
+            rm -rf "$root"
+`;
+
+        const outcome = await runWorkflow(yaml, repo);
+
+        expect(outcome.result.success).toBe(true);
+        expect(outcome.completed.get('wt')).toEqual({
+          branch: 'feature/cleanup',
+          head: await git(repo, 'rev-parse', 'feature/cleanup'),
+          path: '',
+          removed: true,
+          output: {},
+        });
+        expect(await registeredWorktrees(repo)).toEqual([]);
+        expect(worktreeEvents(outcome)).toEqual(['removed']);
+      });
+
+      it.each([
+        ['cleanup', '"self.nodes.missing.output"', 'echo ok'],
+        ['cleanup', `"'yes'"`, 'echo ok'],
+        ['force_cleanup', '"self.nodes.missing.output"', 'echo new > new.txt'],
+        ['force_cleanup', `"'yes'"`, 'echo new > new.txt'],
+      ])(
+        'fails the node with ENGINE_CEL_ERROR and keeps the worktree locked when a %s expression is unusable',
+        async (field, expression, bash) => {
+          const repo = await initRepo();
+          const yaml = `
+name: cleanup
+nodes:
+  - id: wt
+    worktree:
+      branch: feature/cleanup
+      name: cleanup
+      ${field}: ${expression}
+      nodes:
+        - id: body
+          bash: ${bash}
+`;
+
+          const outcome = await runWorkflow(yaml, repo);
+
+          expect(outcome.result.success).toBe(false);
+          expect(errorCodes(outcome.failed.get('wt'))).toContain('ENGINE_CEL_ERROR');
+          expect(await isLocked(repo, cleanupPath(repo))).toBe(true);
+          expect(worktreeEvents(outcome)).toEqual(['preserved:failure']);
+        }
+      );
+
+      it('keeps the worktree locked and emits preserved with reason failure when an outputs expression fails', async () => {
+        const repo = await initRepo();
+        const yaml = `
+name: cleanup
+nodes:
+  - id: wt
+    worktree:
+      branch: feature/cleanup
+      name: cleanup
+      outputs:
+        missing: self.nodes.never_ran.output
+      nodes:
+        - id: body
+          bash: 'true'
+`;
+
+        const outcome = await runWorkflow(yaml, repo);
+
+        expect(errorCodes(outcome.failed.get('wt'))).toContain('ENGINE_CEL_ERROR');
+        expect(await isLocked(repo, cleanupPath(repo))).toBe(true);
+        expect(worktreeEvents(outcome)).toEqual(['preserved:failure']);
+      });
+    });
+
+    describe('on failure', () => {
+      it('keeps the worktree locked with reason failure by default when a body node fails', async () => {
+        const repo = await initRepo();
+        const yaml = `
+name: cleanup
+nodes:
+  - id: wt
+    worktree:
+      branch: feature/cleanup
+      name: cleanup
+      nodes:
+        - id: body
+          bash: |
+            echo partial > partial.txt
+            exit 1
+`;
+
+        const outcome = await runWorkflow(yaml, repo);
+
+        expect(outcome.result.success).toBe(false);
+        expect(errorCodes(outcome.failed.get('wt'))).toContain('ENGINE_WORKTREE_BODY_FAILED');
+        expect(await registeredWorktrees(repo)).toEqual([cleanupPath(repo)]);
+        expect(await isLocked(repo, cleanupPath(repo))).toBe(true);
+        expect(worktreeEvents(outcome)).toEqual(['preserved:failure']);
+      });
+
+      it('keeps the worktree locked with reason failure by default when the body exits with failure', async () => {
+        const repo = await initRepo();
+        const yaml = `
+name: cleanup
+nodes:
+  - id: wt
+    worktree:
+      branch: feature/cleanup
+      name: cleanup
+      nodes:
+        - id: give_up
+          exit:
+            reason: cannot continue
+            failure: true
+`;
+
+        const outcome = await runWorkflow(yaml, repo);
+
+        expect(outcome.result).toEqual({ success: false, exitReason: 'cannot continue' });
+        expect(await registeredWorktrees(repo)).toEqual([cleanupPath(repo)]);
+        expect(await isLocked(repo, cleanupPath(repo))).toBe(true);
+        expect(worktreeEvents(outcome)).toEqual(['preserved:failure']);
+      });
+
+      it('keeps the worktree on failure even when cleanup is true', async () => {
+        const repo = await initRepo();
+        const yaml = `
+name: cleanup
+nodes:
+  - id: wt
+    worktree:
+      branch: feature/cleanup
+      name: cleanup
+      cleanup: true
+      nodes:
+        - id: body
+          bash: exit 1
+`;
+
+        const outcome = await runWorkflow(yaml, repo);
+
+        expect(outcome.result.success).toBe(false);
+        expect(await isLocked(repo, cleanupPath(repo))).toBe(true);
+        expect(worktreeEvents(outcome)).toEqual(['preserved:failure']);
+      });
+
+      it('removes a clean worktree after a body failure when cleanup_on_failure is true, leaving the failure and the branch', async () => {
+        const repo = await initRepo();
+        const yaml = `
+name: cleanup
+nodes:
+  - id: wt
+    worktree:
+      branch: feature/cleanup
+      name: cleanup
+      cleanup_on_failure: true
+      nodes:
+        - id: body
+          bash: exit 1
+`;
+
+        const outcome = await runWorkflow(yaml, repo);
+
+        expect(outcome.result.success).toBe(false);
+        expect(errorCodes(outcome.failed.get('wt'))).toContain('ENGINE_WORKTREE_BODY_FAILED');
+        expect(await registeredWorktrees(repo)).toEqual([]);
+        expect(await branches(repo)).toContain('feature/cleanup');
+        expect(worktreeEvents(outcome)).toEqual(['removed']);
+      });
+
+      it('removes the worktree on failure when cleanup_on_failure is true even if cleanup is false', async () => {
+        const repo = await initRepo();
+        const yaml = `
+name: cleanup
+nodes:
+  - id: wt
+    worktree:
+      branch: feature/cleanup
+      name: cleanup
+      cleanup: false
+      cleanup_on_failure: true
+      nodes:
+        - id: body
+          bash: exit 1
+`;
+
+        const outcome = await runWorkflow(yaml, repo);
+
+        expect(outcome.result.success).toBe(false);
+        expect(await registeredWorktrees(repo)).toEqual([]);
+        expect(worktreeEvents(outcome)).toEqual(['removed']);
+      });
+
+      it.each([
+        ['1 == 1', ['removed']],
+        ['1 == 2', ['preserved:failure']],
+      ])('decides from the cleanup_on_failure expression %s', async (expression, events) => {
+        const repo = await initRepo();
+        const yaml = `
+name: cleanup
+nodes:
+  - id: wt
+    worktree:
+      branch: feature/cleanup
+      name: cleanup
+      cleanup_on_failure: "${expression}"
+      nodes:
+        - id: body
+          bash: exit 1
+`;
+
+        const outcome = await runWorkflow(yaml, repo);
+
+        expect(outcome.result.success).toBe(false);
+        expect(worktreeEvents(outcome)).toEqual(events);
+      });
+
+      it('keeps a dirty worktree locked with reason dirty when cleanup_on_failure is true without force_cleanup', async () => {
+        const repo = await initRepo();
+        const yaml = `
+name: cleanup
+nodes:
+  - id: wt
+    worktree:
+      branch: feature/cleanup
+      name: cleanup
+      cleanup_on_failure: true
+      nodes:
+        - id: body
+          bash: |
+            echo partial > partial.txt
+            exit 1
+`;
+
+        const outcome = await runWorkflow(yaml, repo);
+
+        expect(outcome.result.success).toBe(false);
+        expect(await readFile(join(cleanupPath(repo), 'partial.txt'), 'utf8')).toBe('partial\n');
+        expect(await isLocked(repo, cleanupPath(repo))).toBe(true);
+        expect(worktreeEvents(outcome)).toEqual(['preserved:dirty']);
+      });
+
+      it('removes a dirty worktree after failure when cleanup_on_failure and force_cleanup are both true', async () => {
+        const repo = await initRepo();
+        const yaml = `
+name: cleanup
+nodes:
+  - id: wt
+    worktree:
+      branch: feature/cleanup
+      name: cleanup
+      cleanup_on_failure: true
+      force_cleanup: true
+      nodes:
+        - id: body
+          bash: |
+            echo partial > partial.txt
+            exit 1
+`;
+
+        const outcome = await runWorkflow(yaml, repo);
+
+        expect(outcome.result.success).toBe(false);
+        expect(await registeredWorktrees(repo)).toEqual([]);
+        expect(worktreeEvents(outcome)).toEqual(['removed']);
+      });
+
+      it('removes the worktree when a cleanup_on_failure expression reads a worktree attribute', async () => {
+        const repo = await initRepo();
+        const yaml = `
+name: cleanup
+nodes:
+  - id: wt
+    worktree:
+      branch: feature/cleanup
+      name: cleanup
+      cleanup_on_failure: "self.branch == 'feature/cleanup'"
+      nodes:
+        - id: body
+          bash: exit 1
+`;
+
+        const outcome = await runWorkflow(yaml, repo);
+
+        expect(outcome.result.success).toBe(false);
+        expect(await registeredWorktrees(repo)).toEqual([]);
+        expect(worktreeEvents(outcome)).toEqual(['removed']);
+      });
+
+      it.each([
+        ['a node that never ran', 'self.nodes.missing.output'],
+        ['a body node that ran', 'self.nodes.body.output == ""'],
+      ])(
+        'reports cleanup_failed and keeps the worktree locked, with the node failure unchanged, when a cleanup_on_failure expression reads %s',
+        async (_label, expression) => {
+          const repo = await initRepo();
+          const yaml = `
+name: cleanup
+nodes:
+  - id: wt
+    worktree:
+      branch: feature/cleanup
+      name: cleanup
+      cleanup_on_failure: '${expression}'
+      nodes:
+        - id: body
+          bash: exit 1
+`;
+
+          const outcome = await runWorkflow(yaml, repo);
+
+          expect(outcome.result.success).toBe(false);
+          expect(errorCodes(outcome.failed.get('wt'))).toEqual([
+            'ENGINE_NODE_FAILED',
+            'ENGINE_WORKTREE_BODY_FAILED',
+          ]);
+          expect(await isLocked(repo, cleanupPath(repo))).toBe(true);
+          expect(worktreeEvents(outcome)).toEqual(['cleanup_failed']);
+        }
+      );
+
+      it('reports cleanup_failed when a force_cleanup expression is unusable on the failure path', async () => {
+        const repo = await initRepo();
+        const yaml = `
+name: cleanup
+nodes:
+  - id: wt
+    worktree:
+      branch: feature/cleanup
+      name: cleanup
+      cleanup_on_failure: true
+      force_cleanup: "self.nodes.missing.output"
+      nodes:
+        - id: body
+          bash: |
+            echo partial > partial.txt
+            exit 1
+`;
+
+        const outcome = await runWorkflow(yaml, repo);
+
+        expect(errorCodes(outcome.failed.get('wt'))).toEqual([
+          'ENGINE_NODE_FAILED',
+          'ENGINE_WORKTREE_BODY_FAILED',
+        ]);
+        expect(await isLocked(repo, cleanupPath(repo))).toBe(true);
+        expect(worktreeEvents(outcome)).toEqual(['cleanup_failed']);
+      });
+    });
+
+    describe('on cancellation', () => {
+      const waitForFile = async (path: string): Promise<void> => {
+        await vi.waitFor(async () => {
+          await readFile(path);
+        });
+      };
+
+      it('keeps the worktree locked with reason aborted when the run signal fires during the body', async () => {
+        const repo = await initRepo();
+        const marker = join(await makeTempDir('heimdall-worktree-test-marker-'), 'started');
+        const controller = new AbortController();
+        const yaml = `
+name: cleanup
+nodes:
+  - id: wt
+    worktree:
+      branch: feature/cleanup
+      name: cleanup
+      cleanup: true
+      cleanup_on_failure: true
+      force_cleanup: true
+      nodes:
+        - id: body
+          bash: |
+            touch '${marker}'
+            sleep 30
+`;
+
+        const running = runWorkflow(yaml, repo, { signal: controller.signal });
+        await waitForFile(marker);
+        controller.abort();
+        const outcome = await running;
+
+        expect(outcome.result.success).toBe(false);
+        expect(await registeredWorktrees(repo)).toEqual([cleanupPath(repo)]);
+        expect(await isLocked(repo, cleanupPath(repo))).toBe(true);
+        expect(worktreeEvents(outcome)).toEqual(['preserved:aborted']);
+      });
+
+      it('keeps the worktree locked with reason aborted when the node times out during the body', async () => {
+        const repo = await initRepo();
+        const yaml = `
+name: cleanup
+nodes:
+  - id: wt
+    timeout: 1000
+    worktree:
+      branch: feature/cleanup
+      name: cleanup
+      nodes:
+        - id: body
+          bash: sleep 30.123
+`;
+
+        const outcome = await runWorkflow(yaml, repo);
+        await vi.waitFor(() => {
+          expect(worktreeEvents(outcome)).toHaveLength(1);
+        });
+
+        expect(outcome.result.success).toBe(false);
+        expect(worktreeEvents(outcome)).toEqual(['preserved:aborted']);
+        expect(await isLocked(repo, cleanupPath(repo))).toBe(true);
+      });
     });
   });
 });
