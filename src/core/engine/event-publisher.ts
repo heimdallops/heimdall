@@ -1,68 +1,85 @@
+import type { EngineEmitter } from './emitter.ts';
 import type { EventData, HeimdallEvent, NodeEventType, NodeRef, RunEventType } from './events.ts';
 
-export type EventSink = (event: HeimdallEvent) => void;
+export type EventListener = (event: HeimdallEvent) => void;
 
-/** Stamps events with the run's envelope (version, sequence, timestamp, runId) and hands them to sinks. */
+/**
+ * Stamps events with the run's envelope (version, sequence, timestamp, runId) and emits them on the
+ * engine emitter's `event` channel.
+ */
 export interface EventPublisher {
   readonly runId: string;
-  /** Adds a sink. Returns a function that removes it. */
-  subscribe(sink: EventSink): () => void;
   publishRunEvent<T extends RunEventType>(type: T, data: EventData<T>): void;
   publishNodeEvent<T extends NodeEventType>(ref: NodeRef, type: T, data: EventData<T>): void;
 }
 
 export interface EventPublisherOptions {
   runId: string;
+  emitter: EngineEmitter;
   now?: () => Date;
-  /** Called when a sink throws. Defaults to ignoring the error. */
-  onSinkError?: (error: unknown, event: HeimdallEvent) => void;
 }
 
-export const createEventPublisher = (options: EventPublisherOptions): EventPublisher => {
-  const { runId } = options;
-  const now = options.now ?? ((): Date => new Date());
-  const onSinkError = options.onSinkError ?? ((): void => undefined);
-  let sinks: EventSink[] = [];
-  let sequence = 0;
+const errorText = (error: unknown): string =>
+  error instanceof Error ? error.message : String(error);
 
-  // Sinks run synchronously in subscription order. A throwing sink must not stop the run or the
-  // other sinks, so publishing never throws.
-  const deliver = (event: HeimdallEvent): void => {
-    Object.freeze(event);
-    // Iterate a snapshot: a sink that unsubscribes mid-delivery replaces `sinks`, not this array.
-    for (const sink of sinks) {
+/**
+ * Adds an `event` listener whose errors go to `onError` instead of reaching the emitter, where they
+ * would stop the listeners after it. Returns a function that removes it.
+ */
+export const subscribeToEvents = (
+  emitter: EngineEmitter,
+  listener: EventListener,
+  onError: (error: unknown, event: HeimdallEvent) => void
+): (() => void) => {
+  const safeListener = (event: HeimdallEvent): void => {
+    try {
+      listener(event);
+    } catch (error) {
       try {
-        sink(event);
-      } catch (error) {
-        try {
-          onSinkError(error, event);
-        } catch {
-          // Reporting failed too; nothing left to tell.
-        }
+        onError(error, event);
+      } catch {
+        // Reporting failed too; nothing left to tell.
       }
     }
   };
 
-  const envelope = (): { version: 1; sequence: number; timestamp: string; runId: string } => {
+  emitter.on('event', safeListener);
+
+  return (): void => {
+    emitter.off('event', safeListener);
+  };
+};
+
+export const createEventPublisher = (options: EventPublisherOptions): EventPublisher => {
+  const { runId, emitter } = options;
+  const now = options.now ?? ((): Date => new Date());
+  let sequence = 0;
+
+  const createEnvelope = (): { version: 1; sequence: number; timestamp: string; runId: string } => {
     sequence += 1;
 
     return { version: 1, sequence, timestamp: now().toISOString(), runId };
   };
 
+  // A listener added directly with emitter.on() can throw; it must not stop the run.
+  const emitEvent = (event: HeimdallEvent): void => {
+    try {
+      emitter.emit('event', event);
+    } catch (error) {
+      process.emitWarning(
+        `Listener for ${event.type} threw: ${errorText(error)}`,
+        'HeimdallWarning'
+      );
+    }
+  };
+
   return {
     runId,
-    subscribe(sink) {
-      sinks = [...sinks, sink];
-
-      return () => {
-        sinks = sinks.filter((s) => s !== sink);
-      };
-    },
     publishRunEvent(type, data): void {
-      deliver({ ...envelope(), type, data } as HeimdallEvent);
+      emitEvent({ ...createEnvelope(), type, data } as HeimdallEvent);
     },
     publishNodeEvent(ref, type, data): void {
-      deliver({ ...envelope(), type, node: ref, data } as HeimdallEvent);
+      emitEvent({ ...createEnvelope(), type, node: ref, data } as HeimdallEvent);
     },
   };
 };

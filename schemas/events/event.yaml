@@ -1,8 +1,7 @@
 $schema: 'https://json-schema.org/draft/2020-12/schema'
 title: Heimdall run event
 description: |-
-  One event of a workflow run — one line of the run's `events.jsonl`. Hand-maintained to match
-  `src/core/engine/events.ts`; nothing validates events against this file.
+  One event of a workflow run — one line of the run's `events.jsonl`.
 
   Guarantees for a single run:
 
@@ -14,11 +13,8 @@ description: |-
     followed by another one, and a terminal event only for its last attempt.
   - `node.output` may arrive after the node's terminal event (for example, output flushed
     late by a background process).
-  - Integers that the engine holds as BigInt (CEL integers, loop iteration counts) are always
-    encoded as decimal strings, whatever their size. A loop's result therefore reads
-    `"iterations": "2"` here, although `schemas/results/loop_node_result.yaml` types it as an
-    integer. Numbers parsed from JSON (for example a bash node's `output_format: json`) stay JSON
-    numbers.
+  - CEL integers are JSON numbers, except those outside the range a double holds exactly
+    (beyond ±9007199254740991), which are decimal strings.
 
   Consumers should ignore event types they don't recognize.
 type: object

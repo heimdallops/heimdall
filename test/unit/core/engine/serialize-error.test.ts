@@ -1,11 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { EngineError, NodeError } from '../../../../src/core/engine/errors.ts';
-import {
-  jsonReplacer,
-  rootErrorMessage,
-  serializeError,
-} from '../../../../src/core/engine/events.ts';
+import { rootErrorMessage, serializeError } from '../../../../src/core/engine/serialize-error.ts';
 
 describe('serializeError', () => {
   it('keeps name, message, code and stack of a NodeError and follows a two-level cause chain', () => {
@@ -38,7 +34,7 @@ describe('serializeError', () => {
   it('turns a plain object into a NonError with its JSON as the message', () => {
     expect(serializeError({ reason: 'bad', count: 2n })).toEqual({
       name: 'NonError',
-      message: '{"reason":"bad","count":"2"}',
+      message: '{"reason":"bad","count":2}',
     });
   });
 
@@ -133,23 +129,5 @@ describe('rootErrorMessage', () => {
     const b = new Error('b', { cause: a });
     (a as { cause?: unknown }).cause = b;
     expect(rootErrorMessage(a)).toBe('b');
-  });
-});
-
-describe('jsonReplacer', () => {
-  it('writes a small BigInt as a string', () => {
-    expect(JSON.stringify({ n: 2n }, jsonReplacer)).toBe('{"n":"2"}');
-  });
-
-  it('writes a BigInt beyond MAX_SAFE_INTEGER as a string without rounding', () => {
-    const big = BigInt(Number.MAX_SAFE_INTEGER) + 2n;
-    expect(JSON.stringify({ n: big }, jsonReplacer)).toBe('{"n":"9007199254740993"}');
-  });
-
-  it('handles nested BigInts and leaves other values, including plain numbers, alone', () => {
-    const value = { a: [1n, { b: -3n }], s: 'x', i: 4, f: 1.5, z: null };
-    expect(JSON.stringify(value, jsonReplacer)).toBe(
-      '{"a":["1",{"b":"-3"}],"s":"x","i":4,"f":1.5,"z":null}'
-    );
   });
 });

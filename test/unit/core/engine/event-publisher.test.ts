@@ -1,6 +1,11 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { createEventPublisher } from '../../../../src/core/engine/event-publisher.ts';
+import type { EngineEmitter } from '../../../../src/core/engine/emitter.ts';
+import { createEngineEmitter } from '../../../../src/core/engine/emitter.ts';
+import {
+  createEventPublisher,
+  subscribeToEvents,
+} from '../../../../src/core/engine/event-publisher.ts';
 import type { HeimdallEvent, NodeRef } from '../../../../src/core/engine/events.ts';
 
 const FIXED_DATE = new Date('2026-01-02T03:04:05.678Z');
@@ -8,15 +13,21 @@ const FIXED_DATE = new Date('2026-01-02T03:04:05.678Z');
 const ref: NodeRef = { id: 'build', name: 'Build', type: 'bash', path: ['build'], attempt: 1 };
 
 const setup = (): {
+  emitter: EngineEmitter;
   publisher: ReturnType<typeof createEventPublisher>;
   events: HeimdallEvent[];
 } => {
-  const publisher = createEventPublisher({ runId: 'run-1', now: () => FIXED_DATE });
+  const emitter = createEngineEmitter();
+  const publisher = createEventPublisher({ runId: 'run-1', emitter, now: () => FIXED_DATE });
   const events: HeimdallEvent[] = [];
-  publisher.subscribe((event) => events.push(event));
+  emitter.on('event', (event) => events.push(event));
 
-  return { publisher, events };
+  return { emitter, publisher, events };
 };
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 describe('createEventPublisher', () => {
   it('numbers events 1, 2, 3 across run and node events', () => {
@@ -55,87 +66,69 @@ describe('createEventPublisher', () => {
     expect(events[1]).not.toHaveProperty('node');
   });
 
-  it('freezes events', () => {
-    const { publisher, events } = setup();
+  it('publishes without any listener', () => {
+    const publisher = createEventPublisher({ runId: 'r', emitter: createEngineEmitter() });
 
-    publisher.publishNodeEvent(ref, 'node.started', {});
-
-    expect(Object.isFrozen(events[0])).toBe(true);
+    expect(() => {
+      publisher.publishRunEvent('run.completed', { success: true });
+    }).not.toThrow();
   });
 
-  it('calls sinks in subscription order', () => {
-    const publisher = createEventPublisher({ runId: 'r' });
+  it('warns instead of throwing when a listener added directly to the emitter throws', () => {
+    const emitWarning = vi.spyOn(process, 'emitWarning').mockImplementation(() => undefined);
+    const { emitter, publisher, events } = setup();
+    emitter.on('event', () => {
+      throw new Error('listener broke');
+    });
+
+    publisher.publishNodeEvent(ref, 'node.started', {});
+    publisher.publishNodeEvent(ref, 'node.completed', { result: { output: '' } });
+
+    expect(events.map((e) => e.sequence)).toEqual([1, 2]);
+    expect(emitWarning).toHaveBeenCalledWith(
+      'Listener for node.started threw: listener broke',
+      'HeimdallWarning'
+    );
+  });
+});
+
+describe('subscribeToEvents', () => {
+  it('calls listeners in subscription order', () => {
+    const { emitter, publisher } = setup();
     const calls: string[] = [];
-    publisher.subscribe(() => calls.push('a'));
-    publisher.subscribe(() => calls.push('b'));
-    publisher.subscribe(() => calls.push('c'));
+    for (const name of ['a', 'b', 'c']) {
+      subscribeToEvents(emitter, () => calls.push(name), vi.fn());
+    }
 
     publisher.publishNodeEvent(ref, 'node.started', {});
 
     expect(calls).toEqual(['a', 'b', 'c']);
   });
 
-  it('stops calling a sink after it unsubscribes', () => {
-    const publisher = createEventPublisher({ runId: 'r' });
-    const sink = vi.fn();
-    const unsubscribe = publisher.subscribe(sink);
+  it('stops calling a listener after it unsubscribes', () => {
+    const { emitter, publisher } = setup();
+    const listener = vi.fn();
+    const unsubscribe = subscribeToEvents(emitter, listener, vi.fn());
 
     publisher.publishNodeEvent(ref, 'node.started', {});
     unsubscribe();
     publisher.publishNodeEvent(ref, 'node.cancelled', {});
 
-    expect(sink).toHaveBeenCalledTimes(1);
+    expect(listener).toHaveBeenCalledTimes(1);
   });
 
-  it('isolates a throwing sink and reports it to onSinkError', () => {
-    const onSinkError = vi.fn();
-    const publisher = createEventPublisher({ runId: 'r', onSinkError });
-    const failure = new Error('sink broke');
-    const later = vi.fn();
-    publisher.subscribe(() => {
-      throw failure;
-    });
-    publisher.subscribe(later);
-
-    expect(() => {
-      publisher.publishNodeEvent(ref, 'node.started', {});
-    }).not.toThrow();
-
-    expect(later).toHaveBeenCalledTimes(1);
-    expect(onSinkError).toHaveBeenCalledWith(failure, later.mock.calls[0]?.[0]);
-  });
-
-  it('never throws, even without onSinkError or when onSinkError throws', () => {
-    const quiet = createEventPublisher({ runId: 'r' });
-    quiet.subscribe(() => {
-      throw new Error('x');
-    });
-    expect(() => {
-      quiet.publishRunEvent('run.completed', { success: true });
-    }).not.toThrow();
-
-    const loud = createEventPublisher({
-      runId: 'r',
-      onSinkError: () => {
-        throw new Error('reporter broke');
-      },
-    });
-    loud.subscribe(() => {
-      throw new Error('x');
-    });
-    expect(() => {
-      loud.publishRunEvent('run.completed', { success: true });
-    }).not.toThrow();
-  });
-
-  it('delivers the current event to every sink when one unsubscribes during delivery', () => {
-    const publisher = createEventPublisher({ runId: 'r' });
+  it('delivers the current event to every listener when one unsubscribes during delivery', () => {
+    const { emitter, publisher } = setup();
     const calls: string[] = [];
-    const unsubscribeA = publisher.subscribe(() => {
-      calls.push('a');
-      unsubscribeA();
-    });
-    publisher.subscribe(() => calls.push('b'));
+    const unsubscribeA = subscribeToEvents(
+      emitter,
+      () => {
+        calls.push('a');
+        unsubscribeA();
+      },
+      vi.fn()
+    );
+    subscribeToEvents(emitter, () => calls.push('b'), vi.fn());
 
     publisher.publishNodeEvent(ref, 'node.started', {});
     publisher.publishNodeEvent(ref, 'node.cancelled', {});
@@ -143,17 +136,42 @@ describe('createEventPublisher', () => {
     expect(calls).toEqual(['a', 'b', 'b']);
   });
 
-  it('keeps the sequence gapless when a sink throws', () => {
-    const publisher = createEventPublisher({ runId: 'r' });
-    const sequences: number[] = [];
-    publisher.subscribe(() => {
-      throw new Error('x');
-    });
-    publisher.subscribe((e) => sequences.push(e.sequence));
+  it('reports a throwing listener to onError and still calls the later ones', () => {
+    const { emitter, publisher } = setup();
+    const failure = new Error('listener broke');
+    const onError = vi.fn();
+    const later = vi.fn();
+    subscribeToEvents(
+      emitter,
+      () => {
+        throw failure;
+      },
+      onError
+    );
+    subscribeToEvents(emitter, later, vi.fn());
 
     publisher.publishNodeEvent(ref, 'node.started', {});
-    publisher.publishNodeEvent(ref, 'node.completed', { result: { output: '' } });
 
-    expect(sequences).toEqual([1, 2]);
+    expect(later).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledWith(failure, later.mock.calls[0]?.[0]);
+  });
+
+  it('still calls later listeners when onError throws', () => {
+    const { emitter, publisher } = setup();
+    const later = vi.fn();
+    subscribeToEvents(
+      emitter,
+      () => {
+        throw new Error('x');
+      },
+      () => {
+        throw new Error('reporter broke');
+      }
+    );
+    subscribeToEvents(emitter, later, vi.fn());
+
+    publisher.publishNodeEvent(ref, 'node.started', {});
+
+    expect(later).toHaveBeenCalledTimes(1);
   });
 });
