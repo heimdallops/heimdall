@@ -35,6 +35,8 @@ const makeCtx = (overrides: Partial<ExecutionContext> = {}): ExecutionContext =>
 const runLoop = (node: LoopNode, ctx: ExecutionContext = makeCtx()): Promise<NodeRunResult> =>
   node.run({
     ctx,
+    runId: 'run-1',
+    instancePath: ['node'],
     emitter: createEngineEmitter(),
     signal: new AbortController().signal,
   });
@@ -233,6 +235,8 @@ describe('LoopNode', () => {
       const ctx = makeCtx({ needs: externalNeeds });
       const result = await loop.run({
         ctx,
+        runId: 'run-1',
+        instancePath: ['node'],
         emitter: createEngineEmitter(),
         signal: new AbortController().signal,
       });
@@ -291,6 +295,8 @@ describe('LoopNode', () => {
 
       const result = await loop.run({
         ctx: makeCtx(),
+        runId: 'run-1',
+        instancePath: ['node'],
         emitter: createEngineEmitter(),
         signal: new AbortController().signal,
       });
@@ -311,6 +317,8 @@ describe('LoopNode', () => {
 
       const result = await loop.run({
         ctx: makeCtx(),
+        runId: 'run-1',
+        instancePath: ['node'],
         emitter: createEngineEmitter(),
         signal: new AbortController().signal,
       });
@@ -339,6 +347,8 @@ describe('LoopNode', () => {
 
       const result = await loop.run({
         ctx: makeCtx(),
+        runId: 'run-1',
+        instancePath: ['node'],
         emitter,
         signal: new AbortController().signal,
       });
@@ -369,6 +379,8 @@ describe('LoopNode', () => {
 
       const result = await loop.run({
         ctx: makeCtx(),
+        runId: 'run-1',
+        instancePath: ['node'],
         emitter: createEngineEmitter(),
         signal: new AbortController().signal,
       });
@@ -410,6 +422,73 @@ describe('LoopNode', () => {
       const indexes = body.capturedScopes.map((s) => scopeIndexOf(s, 'loop1'));
       // Body sees 0 and 1 (scopes.loop1.index is completedIterations at the START of each execution)
       expect(indexes).toEqual([0n, 1n]);
+    });
+  });
+
+  describe('instance identity threading into the body', () => {
+    class IdentityCapturingNode extends BaseNode {
+      public readonly captured: Pick<NodeRunOptions, 'runId' | 'instancePath'>[] = [];
+
+      public override run(options: NodeRunOptions): Promise<NodeRunResult> {
+        this.captured.push({ runId: options.runId, instancePath: options.instancePath });
+
+        return Promise.resolve({ status: 'completed', result: {} });
+      }
+    }
+
+    it("replaces the loop's own segment with one carrying the iteration index", async () => {
+      const body = new IdentityCapturingNode({ id: 'step' });
+      const loop = makeLoopNode({ max_iterations: 3 }, [body]);
+
+      await loop.run({
+        ctx: makeCtx(),
+        runId: 'run-1',
+        instancePath: ['wt', 'loop1'],
+        emitter: createEngineEmitter(),
+        signal: new AbortController().signal,
+      });
+
+      expect(body.captured.map((c) => c.instancePath)).toEqual([
+        ['wt', 'loop1[0]', 'step'],
+        ['wt', 'loop1[1]', 'step'],
+        ['wt', 'loop1[2]', 'step'],
+      ]);
+    });
+
+    it('nests an inner loop iteration under the outer loop iteration', async () => {
+      const body = new IdentityCapturingNode({ id: 'step' });
+      const inner = makeLoopNode({ id: 'inner', max_iterations: 2 }, [body]);
+      const outer = makeLoopNode({ id: 'outer', max_iterations: 2 }, [inner]);
+
+      await outer.run({
+        ctx: makeCtx(),
+        runId: 'run-1',
+        instancePath: ['outer'],
+        emitter: createEngineEmitter(),
+        signal: new AbortController().signal,
+      });
+
+      expect(body.captured.map((c) => c.instancePath)).toEqual([
+        ['outer[0]', 'inner[0]', 'step'],
+        ['outer[0]', 'inner[1]', 'step'],
+        ['outer[1]', 'inner[0]', 'step'],
+        ['outer[1]', 'inner[1]', 'step'],
+      ]);
+    });
+
+    it('forwards the run id to body nodes', async () => {
+      const body = new IdentityCapturingNode({ id: 'step' });
+      const loop = makeLoopNode({ max_iterations: 1 }, [body]);
+
+      await loop.run({
+        ctx: makeCtx(),
+        runId: 'run-xyz',
+        instancePath: ['loop1'],
+        emitter: createEngineEmitter(),
+        signal: new AbortController().signal,
+      });
+
+      expect(body.captured[0]!.runId).toBe('run-xyz');
     });
   });
 
@@ -619,6 +698,8 @@ describe('LoopNode', () => {
       await expect(
         loop.run({
           ctx: makeCtx(),
+          runId: 'run-1',
+          instancePath: ['node'],
           emitter: createEngineEmitter(),
           signal: new AbortController().signal,
         })
@@ -641,6 +722,8 @@ describe('LoopNode', () => {
 
       const result = await loop.run({
         ctx: makeCtx(),
+        runId: 'run-1',
+        instancePath: ['node'],
         emitter: createEngineEmitter(),
         signal: new AbortController().signal,
       });
@@ -926,6 +1009,8 @@ describe('LoopNode', () => {
       const ctx = makeCtx({ needs: externalNeeds });
       const result = await loop.run({
         ctx,
+        runId: 'run-1',
+        instancePath: ['node'],
         emitter: createEngineEmitter(),
         signal: new AbortController().signal,
       });
@@ -952,6 +1037,8 @@ describe('LoopNode', () => {
       const ctx = makeCtx({ needs: externalNeeds });
       const result = await loop.run({
         ctx,
+        runId: 'run-1',
+        instancePath: ['node'],
         emitter: createEngineEmitter(),
         signal: new AbortController().signal,
       });
@@ -977,6 +1064,8 @@ describe('LoopNode', () => {
       await expect(
         loop.run({
           ctx: makeCtx(),
+          runId: 'run-1',
+          instancePath: ['node'],
           emitter: createEngineEmitter(),
           signal: new AbortController().signal,
         })
@@ -1006,6 +1095,8 @@ describe('LoopNode', () => {
       await expect(
         failingLoop.run({
           ctx,
+          runId: 'run-1',
+          instancePath: ['node'],
           emitter: createEngineEmitter(),
           signal: new AbortController().signal,
         })
@@ -1022,6 +1113,8 @@ describe('LoopNode', () => {
 
       const result = await resolvingLoop.run({
         ctx,
+        runId: 'run-1',
+        instancePath: ['node'],
         emitter: createEngineEmitter(),
         signal: new AbortController().signal,
       });
@@ -1052,6 +1145,8 @@ describe('LoopNode', () => {
       const ctx = makeCtx({ needs: externalNeeds });
       const result = await loop.run({
         ctx,
+        runId: 'run-1',
+        instancePath: ['node'],
         emitter: createEngineEmitter(),
         signal: new AbortController().signal,
       });
@@ -1110,11 +1205,15 @@ describe('LoopNode', () => {
 
       const resultAt0 = await retryLoop.run({
         ctx: ctxAtCiIndex(0n),
+        runId: 'run-1',
+        instancePath: ['node'],
         emitter: createEngineEmitter(),
         signal: new AbortController().signal,
       });
       const resultAt1 = await retryLoop.run({
         ctx: ctxAtCiIndex(1n),
+        runId: 'run-1',
+        instancePath: ['node'],
         emitter: createEngineEmitter(),
         signal: new AbortController().signal,
       });
@@ -1440,6 +1539,8 @@ describe('LoopNode', () => {
 
       const result = await loop.run({
         ctx: makeCtx(),
+        runId: 'run-1',
+        instancePath: ['node'],
         emitter: createEngineEmitter(),
         signal: AbortSignal.abort(),
       });
@@ -1495,6 +1596,8 @@ describe('LoopNode', () => {
       // Start the run WITHOUT awaiting so the body can get dispatched.
       const runPromise = loop.run({
         ctx: makeCtx(),
+        runId: 'run-1',
+        instancePath: ['node'],
         emitter: createEngineEmitter(),
         signal: controller.signal,
       });

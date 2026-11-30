@@ -89,7 +89,8 @@ export class LoopNode extends BaseNode<NodeRunCompleted | NodeRunExited | NodeRu
   public override async run(
     options: NodeRunOptions
   ): Promise<NodeRunCompleted | NodeRunExited | NodeRunFailed> {
-    const { ctx, platform, emitter, signal } = options;
+    const { ctx, platform, emitter, signal, runId, instancePath } = options;
+    const enclosingPath = instancePath.slice(0, -1);
 
     const loopNeeds = selectDeclaredNeeds(ctx.needs, this.getDependencies());
 
@@ -122,6 +123,8 @@ export class LoopNode extends BaseNode<NodeRunCompleted | NodeRunExited | NodeRu
         platform,
         emitter,
         signal,
+        runId,
+        scopePath: [...enclosingPath, `${this.id}[${completedIterations}]`],
       });
 
       // A mid-iteration abort makes the just-returned result derive from cancelled body nodes, so

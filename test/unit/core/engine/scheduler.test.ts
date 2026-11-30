@@ -115,6 +115,8 @@ const makeCtx = (overrides: Partial<ExecutionContext> = {}): ExecutionContext =>
 
 const makeOptions = (overrides: Partial<SchedulerOptions> = {}): SchedulerOptions => ({
   emitter: createEngineEmitter(),
+  runId: 'run-1',
+  scopePath: [],
   ...overrides,
 });
 
@@ -969,6 +971,70 @@ describe('runScheduler', () => {
       expect(causeError).toBeInstanceOf(NodeError);
       expect(causeError.message).toMatch(/timed out after \d+ms \(node: "slow_node"\)/i);
       expect(causeError.code).toBe('ENGINE_NODE_TIMEOUT');
+    });
+  });
+
+  describe('instance identity threading', () => {
+    it('gives each node an instance path of the enclosing scope path followed by its own id', async () => {
+      const nodeA = new StubNode({ id: 'a' });
+      const nodeB = new StubNode({ id: 'b', depends_on: ['a'] });
+      const runOptions = makeOptions({ emitter, scopePath: ['outer[2]', 'wt'] });
+
+      await runScheduler([nodeA, nodeB], makeCtx(), runOptions);
+
+      expect(nodeA.capturedOptions[0]!.instancePath).toEqual(['outer[2]', 'wt', 'a']);
+      expect(nodeB.capturedOptions[0]!.instancePath).toEqual(['outer[2]', 'wt', 'b']);
+    });
+
+    it('gives a top-level node an instance path of just its id', async () => {
+      const node = new StubNode({ id: 'a' });
+
+      await runScheduler([node], makeCtx(), makeOptions({ emitter, scopePath: [] }));
+
+      expect(node.capturedOptions[0]!.instancePath).toEqual(['a']);
+    });
+
+    it('forwards the run id to every node', async () => {
+      const nodeA = new StubNode({ id: 'a' });
+      const nodeB = new StubNode({ id: 'b' });
+
+      await runScheduler([nodeA, nodeB], makeCtx(), makeOptions({ emitter, runId: 'run-xyz' }));
+
+      expect(nodeA.capturedOptions[0]!.runId).toBe('run-xyz');
+      expect(nodeB.capturedOptions[0]!.runId).toBe('run-xyz');
+    });
+
+    it('keeps the same instance path across retry attempts', async () => {
+      vi.useFakeTimers();
+      let attempts = 0;
+      const paths: (readonly string[])[] = [];
+
+      class FlakyNode extends BaseNode {
+        public run(nodeOptions: NodeRunOptions): Promise<NodeRunResult> {
+          paths.push(nodeOptions.instancePath);
+          attempts += 1;
+
+          return Promise.resolve(
+            attempts === 1
+              ? { status: 'failed', error: new Error('first attempt fails') }
+              : { status: 'completed', result: {} }
+          );
+        }
+      }
+
+      const node = new FlakyNode({ id: 'flaky', retries: { max_attempts: 1 } });
+      const pending = runScheduler(
+        [node],
+        makeCtx(),
+        makeOptions({ emitter, scopePath: ['lp[0]'] })
+      );
+      await vi.runAllTimersAsync();
+      await pending;
+
+      expect(paths).toEqual([
+        ['lp[0]', 'flaky'],
+        ['lp[0]', 'flaky'],
+      ]);
     });
   });
 

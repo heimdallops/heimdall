@@ -37,6 +37,8 @@ const runWithResolve = (
 
   const runPromise = node.run({
     ctx,
+    runId: 'run-1',
+    instancePath: ['node'],
     emitter,
     signal: new AbortController().signal,
   });
@@ -66,6 +68,8 @@ describe('ApprovalNode', () => {
       const node = makeNode({ id: 'approval1', approval: { message: 'Please approve' } });
       await node.run({
         ctx: makeCtx(),
+        runId: 'run-1',
+        instancePath: ['node'],
         emitter,
         signal: new AbortController().signal,
       });
@@ -88,6 +92,8 @@ describe('ApprovalNode', () => {
       });
       await node.run({
         ctx: makeCtx({ name: 'World' }),
+        runId: 'run-1',
+        instancePath: ['node'],
         emitter,
         signal: new AbortController().signal,
       });
@@ -110,6 +116,8 @@ describe('ApprovalNode', () => {
       });
       await node.run({
         ctx: makeCtx(),
+        runId: 'run-1',
+        instancePath: ['node'],
         emitter,
         signal: new AbortController().signal,
       });
@@ -129,6 +137,8 @@ describe('ApprovalNode', () => {
       const node = makeNode({ id: 'a1', approval: { message: 'Approve?' } });
       await node.run({
         ctx: makeCtx(),
+        runId: 'run-1',
+        instancePath: ['node'],
         emitter,
         signal: new AbortController().signal,
       });
@@ -299,6 +309,8 @@ describe('ApprovalNode', () => {
       const node = makeNode({ id: 'a1', approval: { message: 'Approve?' } });
       const result = await node.run({
         ctx: makeCtx(),
+        runId: 'run-1',
+        instancePath: ['node'],
         emitter,
         signal: AbortSignal.abort(),
       });
@@ -322,6 +334,8 @@ describe('ApprovalNode', () => {
       const node = makeNode({ id: 'a1', approval: { message: 'Approve?' } });
       const runPromise = node.run({
         ctx: makeCtx(),
+        runId: 'run-1',
+        instancePath: ['node'],
         emitter,
         signal: controller.signal,
       });
@@ -352,6 +366,8 @@ describe('ApprovalNode', () => {
       const node = makeNode({ id: 'a1', approval: { message: 'Approve?' } });
       const runPromise = node.run({
         ctx: makeCtx(),
+        runId: 'run-1',
+        instancePath: ['node'],
         emitter,
         signal: new AbortController().signal,
       });
@@ -387,6 +403,8 @@ describe('ApprovalNode', () => {
       await expect(
         node.run({
           ctx: makeCtx(),
+          runId: 'run-1',
+          instancePath: ['node'],
           emitter,
           signal: new AbortController().signal,
         })
