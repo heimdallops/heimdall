@@ -51,6 +51,38 @@ export interface ApprovalRequestedEvent {
   resolve: (result: ApprovalResult) => void;
 }
 
+export interface WorktreeRemovedEvent {
+  nodeId: string;
+  nodeName: string;
+  path: string;
+  branch: string;
+}
+
+/**
+ * - `requested`: the node's cleanup is disabled.
+ * - `dirty`: the worktree holds uncommitted changes.
+ * - `failure`: the node failed.
+ * - `aborted`: the node was cancelled or timed out before its body concluded.
+ */
+export type WorktreePreservationReason = 'requested' | 'dirty' | 'failure' | 'aborted';
+
+export interface WorktreePreservedEvent {
+  nodeId: string;
+  nodeName: string;
+  path: string;
+  branch: string;
+  reason: WorktreePreservationReason;
+}
+
+/** The worktree is assumed to still exist at `path`. */
+export interface WorktreeCleanupFailedEvent {
+  nodeId: string;
+  nodeName: string;
+  path: string;
+  branch: string;
+  error: unknown;
+}
+
 export interface EngineEventMap {
   node_started: [NodeStartedEvent];
   node_completed: [NodeCompletedEvent];
@@ -60,6 +92,9 @@ export interface EngineEventMap {
   workflow_exited: [WorkflowExitedEvent];
   workflow_completed: [WorkflowCompletedEvent];
   approval_requested: [ApprovalRequestedEvent];
+  worktree_removed: [WorktreeRemovedEvent];
+  worktree_preserved: [WorktreePreservedEvent];
+  worktree_cleanup_failed: [WorktreeCleanupFailedEvent];
 }
 
 export interface EngineEmitter extends EventEmitter {

@@ -26,6 +26,7 @@ import {
   repoToplevel,
   resolveRef,
   unlockWorktree,
+  worktreeHead,
 } from '../../../src/core/engine/git.ts';
 
 // Runs against real temp git repos; git and execa are never mocked.
@@ -624,7 +625,88 @@ describe('createWorktree', () => {
   });
 });
 
+describe('worktreeHead', () => {
+  it('follows the commits made in the worktree, on whatever it has checked out', async () => {
+    const repo = await initRepo();
+    await writeAndCommit(repo, 'file.txt', 'hello', 'init');
+    const parent = await makeTempDir('heimdall-git-test-wt-');
+    const worktreePath = join(parent, 'wt');
+    const token = await createWorktree({
+      cwd: repo,
+      path: worktreePath,
+      base: 'trunk',
+      branch: 'feature-a',
+    });
+    await runGitCommand(worktreePath, ['checkout', '--quiet', '--detach']);
+    const committed = await writeAndCommit(worktreePath, 'new.txt', 'new', 'in worktree');
+
+    await expect(worktreeHead(repo, worktreePath, token)).resolves.toBe(committed);
+  });
+
+  it('reports each worktree its own HEAD when several are locked', async () => {
+    const repo = await initRepo();
+    await writeAndCommit(repo, 'file.txt', 'hello', 'init');
+    const parent = await makeTempDir('heimdall-git-test-wt-');
+    const firstPath = join(parent, 'first');
+    const secondPath = join(parent, 'second');
+    const firstToken = await createWorktree({
+      cwd: repo,
+      path: firstPath,
+      base: 'trunk',
+      branch: 'feature-a',
+    });
+    const secondToken = await createWorktree({
+      cwd: repo,
+      path: secondPath,
+      base: 'trunk',
+      branch: 'feature-b',
+    });
+    const firstHead = await writeAndCommit(firstPath, 'a.txt', 'a', 'in first');
+    const secondHead = await writeAndCommit(secondPath, 'b.txt', 'b', 'in second');
+
+    await expect(worktreeHead(repo, firstPath, firstToken)).resolves.toBe(firstHead);
+    await expect(worktreeHead(repo, secondPath, secondToken)).resolves.toBe(secondHead);
+  });
+
+  it("still reports the HEAD after the worktree's directory has been deleted", async () => {
+    const repo = await initRepo();
+    await writeAndCommit(repo, 'file.txt', 'hello', 'init');
+    const parent = await makeTempDir('heimdall-git-test-wt-');
+    const worktreePath = join(parent, 'wt');
+    const token = await createWorktree({
+      cwd: repo,
+      path: worktreePath,
+      base: 'trunk',
+      branch: 'feature-a',
+    });
+    const committed = await writeAndCommit(worktreePath, 'new.txt', 'new', 'in worktree');
+    await rm(worktreePath, { recursive: true, force: true });
+
+    await expect(worktreeHead(repo, worktreePath, token)).resolves.toBe(committed);
+  });
+
+  it('rejects with ENGINE_GIT_WORKTREE_NOT_OWNED for a token that locks no worktree', async () => {
+    const repo = await initRepo();
+    await writeAndCommit(repo, 'file.txt', 'hello', 'init');
+
+    await expect(worktreeHead(repo, repo, 'heimdall-unknown')).rejects.toMatchObject({
+      code: 'ENGINE_GIT_WORKTREE_NOT_OWNED',
+    });
+  });
+});
+
 describe('isWorktreeDirty', () => {
+  it('returns false for a worktree whose directory has been deleted', async () => {
+    const repo = await initRepo();
+    await writeAndCommit(repo, 'file.txt', 'hello', 'init');
+    const parent = await makeTempDir('heimdall-git-test-wt-');
+    const worktreePath = join(parent, 'wt');
+    await createWorktree({ cwd: repo, path: worktreePath, base: 'trunk', branch: 'feature-a' });
+    await rm(worktreePath, { recursive: true, force: true });
+
+    await expect(isWorktreeDirty(worktreePath)).resolves.toBe(false);
+  });
+
   it('returns true when a new file is staged but not committed', async () => {
     const repo = await initRepo();
     await writeAndCommit(repo, 'file.txt', 'hello', 'init');

@@ -4,10 +4,11 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { evalCel, interpolate } from '../cel.ts';
 import { topologicalSort, validateDependencyReferences } from '../dag-utils.ts';
 import { heimdallDataDir } from '../data-dir.ts';
-import type { NodeResult } from '../emitter.ts';
+import type { EngineEmitter, NodeResult, WorktreePreservationReason } from '../emitter.ts';
 import { EngineError, NodeError } from '../errors.ts';
 import type { CelContext } from '../expression-context.ts';
 import {
+  buildActiveContext,
   buildCheckpointContext,
   buildEntryContext,
   extendScope,
@@ -16,9 +17,12 @@ import {
 import {
   createWorktree,
   isGitRepository,
+  isWorktreeDirty,
+  removeWorktree,
   repoCommonDir,
   resolveRef,
   unlockWorktree,
+  worktreeHead,
 } from '../git.ts';
 import { runScheduler } from '../scheduler.ts';
 import { WorktreeNodeSchema } from '../schema.ts';
@@ -39,6 +43,9 @@ interface WorktreeNodeData extends BaseNodeData {
   baseRef?: string | undefined;
   worktreeName?: string | undefined;
   dir?: string | undefined;
+  cleanup?: boolean | string | undefined;
+  forceCleanup?: boolean | string | undefined;
+  cleanupOnFailure?: boolean | string | undefined;
   outputs?: Record<string, string> | undefined;
   bodyNodes: BaseNode[];
 }
@@ -47,6 +54,14 @@ interface WorktreeAttributes {
   readonly path: string;
   readonly branch: string;
   readonly base_commit: string;
+}
+
+interface CleanupTarget {
+  readonly emitter: EngineEmitter;
+  readonly cwd: string;
+  readonly token: string;
+  readonly attributes: WorktreeAttributes;
+  readonly evalCtx: CelContext;
 }
 
 const shortHash = (value: string, length: number): string =>
@@ -68,6 +83,9 @@ export class WorktreeNode extends BaseNode<NodeRunCompleted | NodeRunExited | No
   private readonly baseRef: string | undefined;
   private readonly worktreeName: string | undefined;
   private readonly dir: string | undefined;
+  private readonly cleanup: boolean | string | undefined;
+  private readonly forceCleanup: boolean | string | undefined;
+  private readonly cleanupOnFailure: boolean | string | undefined;
   private readonly outputs: Record<string, string> | undefined;
   private readonly bodyNodes: BaseNode[];
 
@@ -90,6 +108,9 @@ export class WorktreeNode extends BaseNode<NodeRunCompleted | NodeRunExited | No
       baseRef: data.worktree.base_ref,
       worktreeName: data.worktree.name,
       dir: data.worktree.dir,
+      cleanup: data.worktree.cleanup,
+      forceCleanup: data.worktree.force_cleanup,
+      cleanupOnFailure: data.worktree.cleanup_on_failure,
       outputs: data.worktree.outputs,
       bodyNodes,
     });
@@ -101,6 +122,9 @@ export class WorktreeNode extends BaseNode<NodeRunCompleted | NodeRunExited | No
     this.baseRef = data.baseRef;
     this.worktreeName = data.worktreeName;
     this.dir = data.dir;
+    this.cleanup = data.cleanup;
+    this.forceCleanup = data.forceCleanup;
+    this.cleanupOnFailure = data.cleanupOnFailure;
     this.outputs = data.outputs;
     this.bodyNodes = data.bodyNodes;
   }
@@ -173,13 +197,25 @@ export class WorktreeNode extends BaseNode<NodeRunCompleted | NodeRunExited | No
     });
 
     if (signal.aborted) {
+      this.emitPreserved(emitter, attributes, 'aborted');
+
       return {
         status: 'failed',
         error: this.error('Worktree node cancelled', 'ENGINE_NODE_CANCELLED'),
       };
     }
 
+    const dependencies = this.getDependencies();
+
     if (!body.success) {
+      await this.cleanUpAfterFailure({
+        emitter,
+        cwd: ctx.cwd,
+        token,
+        attributes,
+        evalCtx: buildActiveContext(ctx, dependencies, attributes),
+      });
+
       return body.outcome === 'exited'
         ? { status: 'exited', reason: body.exitReason, failure: true }
         : {
@@ -188,20 +224,158 @@ export class WorktreeNode extends BaseNode<NodeRunCompleted | NodeRunExited | No
           };
     }
 
+    const target: CleanupTarget = {
+      emitter,
+      cwd: ctx.cwd,
+      token,
+      attributes,
+      evalCtx: buildCheckpointContext(ctx, dependencies, body.nodeResults, attributes),
+    };
+
     if (body.outcome === 'exited') {
-      await unlockWorktree(ctx.cwd, path, token);
+      await this.cleanUpAfterSuccess(target);
 
       return { status: 'exited', reason: body.exitReason, failure: false };
     }
 
-    const output = this.evaluateOutputs(ctx, body.nodeResults, attributes);
-    const head = await resolveRef(path, 'HEAD');
+    let output: Record<string, unknown>;
+    let head: string;
+    try {
+      output = this.evaluateOutputs(target.evalCtx);
+      head = await worktreeHead(ctx.cwd, path, token);
+    } catch (err) {
+      this.emitPreserved(emitter, attributes, 'failure');
 
-    await unlockWorktree(ctx.cwd, path, token);
+      throw err;
+    }
 
-    const result: NodeResult = { branch, head, path, removed: false, output };
+    const removed = await this.cleanUpAfterSuccess(target);
+    const result: NodeResult = { branch, head, path: removed ? '' : path, removed, output };
 
     return { status: 'completed', result };
+  }
+
+  // Returns whether the worktree was removed. Only a failing cleanup expression fails the node.
+  private async cleanUpAfterSuccess(target: CleanupTarget): Promise<boolean> {
+    try {
+      if (!this.evaluateFlag('cleanup', this.cleanup, true, target.evalCtx)) {
+        return await this.unlockAndReportPreserved(target, 'requested');
+      }
+
+      if ((await isWorktreeDirty(target.attributes.path)) && !this.forcesCleanup(target)) {
+        return await this.unlockAndReportPreserved(target, 'dirty');
+      }
+
+      return await this.remove(target);
+    } catch (err) {
+      if (err instanceof NodeError) {
+        this.emitPreserved(target.emitter, target.attributes, 'failure');
+
+        throw err;
+      }
+
+      this.emitCleanupFailed(target, err);
+
+      return false;
+    }
+  }
+
+  private async cleanUpAfterFailure(target: CleanupTarget): Promise<void> {
+    const { emitter, attributes, evalCtx } = target;
+
+    try {
+      if (!this.evaluateFlag('cleanup_on_failure', this.cleanupOnFailure, false, evalCtx)) {
+        this.emitPreserved(emitter, attributes, 'failure');
+      } else if ((await isWorktreeDirty(attributes.path)) && !this.forcesCleanup(target)) {
+        this.emitPreserved(emitter, attributes, 'dirty');
+      } else {
+        await this.remove(target);
+      }
+    } catch (err) {
+      this.emitCleanupFailed(target, err);
+    }
+  }
+
+  private forcesCleanup(target: CleanupTarget): boolean {
+    return this.evaluateFlag('force_cleanup', this.forceCleanup, false, target.evalCtx);
+  }
+
+  private async remove(target: CleanupTarget): Promise<true> {
+    await removeWorktree(target.cwd, target.attributes.path, target.token);
+    target.emitter.emit('worktree_removed', this.eventPayload(target.attributes));
+
+    return true;
+  }
+
+  private async unlockAndReportPreserved(
+    target: CleanupTarget,
+    reason: WorktreePreservationReason
+  ): Promise<false> {
+    await unlockWorktree(target.cwd, target.attributes.path, target.token);
+    this.emitPreserved(target.emitter, target.attributes, reason);
+
+    return false;
+  }
+
+  // An unset or empty flag takes its default.
+  private evaluateFlag(
+    field: string,
+    flag: boolean | string | undefined,
+    defaultValue: boolean,
+    evalCtx: CelContext
+  ): boolean {
+    if (flag === undefined || flag === '') {
+      return defaultValue;
+    }
+
+    if (typeof flag === 'boolean') {
+      return flag;
+    }
+
+    let value: unknown;
+    try {
+      value = evalCel(flag, evalCtx);
+    } catch (err) {
+      throw this.error(`Failed to evaluate worktree ${field}`, 'ENGINE_CEL_ERROR', err);
+    }
+
+    if (typeof value !== 'boolean') {
+      throw this.error(
+        `worktree ${field} must evaluate to a boolean, got ${typeof value}`,
+        'ENGINE_CEL_ERROR'
+      );
+    }
+
+    return value;
+  }
+
+  private eventPayload(attributes: WorktreeAttributes): {
+    nodeId: string;
+    nodeName: string;
+    path: string;
+    branch: string;
+  } {
+    return {
+      nodeId: this.id,
+      nodeName: this.displayName(),
+      path: attributes.path,
+      branch: attributes.branch,
+    };
+  }
+
+  private emitPreserved(
+    emitter: EngineEmitter,
+    attributes: WorktreeAttributes,
+    reason: WorktreePreservationReason
+  ): void {
+    emitter.emit('worktree_preserved', { ...this.eventPayload(attributes), reason });
+  }
+
+  private emitCleanupFailed(target: CleanupTarget, error: unknown): void {
+    target.emitter.emit('worktree_cleanup_failed', {
+      ...this.eventPayload(target.attributes),
+      error,
+    });
   }
 
   private resolveBranch(entryCtx: CelContext): string {
@@ -293,19 +467,9 @@ export class WorktreeNode extends BaseNode<NodeRunCompleted | NodeRunExited | No
     }
   }
 
-  private evaluateOutputs(
-    ctx: ExecutionContext,
-    bodyResults: ReadonlyMap<string, NodeResult>,
-    attributes: WorktreeAttributes
-  ): Record<string, unknown> {
-    if (this.outputs === undefined) {
-      return {};
-    }
-
-    const evalCtx = buildCheckpointContext(ctx, this.getDependencies(), bodyResults, attributes);
-
+  private evaluateOutputs(evalCtx: CelContext): Record<string, unknown> {
     const output: Record<string, unknown> = {};
-    for (const [key, expr] of Object.entries(this.outputs)) {
+    for (const [key, expr] of Object.entries(this.outputs ?? {})) {
       try {
         output[key] = evalCel(expr, evalCtx);
       } catch (err) {
