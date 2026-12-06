@@ -103,7 +103,6 @@ export class WorktreeNode extends BaseNode<NodeRunCompleted | NodeRunExited | No
       ...(data.depends_on !== undefined ? { depends_on: data.depends_on } : {}),
       ...(data.if !== undefined ? { if: data.if } : {}),
       ...(data.timeout !== undefined ? { timeout: data.timeout } : {}),
-      ...(data.retries !== undefined ? { retries: data.retries } : {}),
       branch: data.worktree.branch,
       baseRef: data.worktree.base_ref,
       worktreeName: data.worktree.name,

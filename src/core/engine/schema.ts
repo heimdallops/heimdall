@@ -139,7 +139,16 @@ export type LoopNode = z.infer<typeof BaseNodeSchema> & {
   };
 };
 
+// A node that runs other nodes is never retried as a whole; its body nodes carry their own retries.
+const unsupportedRetries = (nodeType: string): z.ZodOptional<z.ZodNever> =>
+  z
+    .never({
+      error: `retries is not supported on a ${nodeType} node; set retries on the nodes inside it`,
+    })
+    .optional();
+
 export const LoopNodeSchema = BaseNodeSchema.extend({
+  retries: unsupportedRetries('loop'),
   loop: z
     .object({
       // An empty expression is normalized to unset so it cannot satisfy the bound refine below
@@ -167,6 +176,7 @@ export const LoopNodeSchema = BaseNodeSchema.extend({
 });
 
 export const WorktreeNodeSchema = BaseNodeSchema.extend({
+  retries: unsupportedRetries('worktree'),
   worktree: z.object({
     branch: z.string(),
     base_ref: z.string().optional(),

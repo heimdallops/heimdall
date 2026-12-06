@@ -473,29 +473,3 @@ export const removeWorktree = async (
     );
   }
 };
-
-/**
- * Deletes a local branch, unmerged commits included. A branch that is already gone counts as
- * deleted.
- *
- * @throws EngineError `ENGINE_GIT_BRANCH_DELETE_FAILED` when the branch still exists afterwards.
- */
-export const deleteBranch = async (
-  cwd: string,
-  branch: string,
-  options: GitOptions = {}
-): Promise<void> => {
-  const { signal } = options;
-  const result = await runGit(cwd, ['branch', '-D', '--', branch], signal);
-
-  if (result.exitCode === 0) {
-    return;
-  }
-
-  if (await branchExists(cwd, branch, { signal })) {
-    throw new EngineError(
-      `Failed to delete branch '${branch}': ${failureDetail(result)}`,
-      'ENGINE_GIT_BRANCH_DELETE_FAILED'
-    );
-  }
-};

@@ -8,6 +8,7 @@ import {
   LoopNodeSchema,
   NodeSchema,
   WorkflowDefinitionSchema,
+  WorktreeNodeSchema,
 } from '../../../../src/core/engine/schema.ts';
 
 const baseWorkflow = {
@@ -295,6 +296,40 @@ describe('BashNodeSchema', () => {
 
       expect(result.success).toBe(true);
     });
+  });
+});
+
+describe('retries on a node that runs other nodes', () => {
+  it('rejects retries on a loop node, pointing the author at the nodes inside it', () => {
+    const result = LoopNodeSchema.safeParse({
+      id: 'l1',
+      retries: { max_attempts: 1 },
+      loop: { max_iterations: 1, nodes: [{ id: 's', bash: 'true' }] },
+    });
+
+    expect(result.success).toBe(false);
+    expect(result.error?.issues).toMatchObject([
+      {
+        path: ['retries'],
+        message: 'retries is not supported on a loop node; set retries on the nodes inside it',
+      },
+    ]);
+  });
+
+  it('rejects retries on a worktree node, pointing the author at the nodes inside it', () => {
+    const result = WorktreeNodeSchema.safeParse({
+      id: 'wt',
+      retries: { max_attempts: 1 },
+      worktree: { branch: 'feature/x', nodes: [{ id: 's', bash: 'true' }] },
+    });
+
+    expect(result.success).toBe(false);
+    expect(result.error?.issues).toMatchObject([
+      {
+        path: ['retries'],
+        message: 'retries is not supported on a worktree node; set retries on the nodes inside it',
+      },
+    ]);
   });
 });
 

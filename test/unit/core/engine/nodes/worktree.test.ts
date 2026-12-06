@@ -63,6 +63,16 @@ describe('WorktreeNode', () => {
   });
 
   describe('parse', () => {
+    it('rejects a worktree that declares retries, pointing the author at the nodes inside it', () => {
+      expect(() =>
+        WorktreeNode.parse({
+          id: 'wt',
+          retries: { max_attempts: 1 },
+          worktree: { branch: 'feature/x', nodes: body },
+        })
+      ).toThrow('retries is not supported on a worktree node; set retries on the nodes inside it');
+    });
+
     it.each([
       ['no branch', { nodes: body }],
       ['an empty body', { branch: 'feature/x', nodes: [] }],
