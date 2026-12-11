@@ -49,12 +49,6 @@ export const InputDeclarationSchema = z
 
 export type InputDeclaration = z.infer<typeof InputDeclarationSchema>;
 
-export const WorkspaceConfigSchema = z.object({
-  worktree: z.boolean().optional(),
-});
-
-export type WorkspaceConfig = z.infer<typeof WorkspaceConfigSchema>;
-
 const idPattern = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 // The CEL context sanitizer drops these keys, so an id spelling one of them is absent from every
@@ -189,7 +183,6 @@ export const WorkflowDefinitionSchema = z.object({
   platform_options: z.record(z.string(), z.unknown()).optional(),
   inputs: z.record(z.string(), InputDeclarationSchema).optional(),
   vars: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).optional(),
-  workspace: WorkspaceConfigSchema.optional(),
   nodes: z.array(NodeSchema).min(1),
 });
 
