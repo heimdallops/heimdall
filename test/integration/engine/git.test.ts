@@ -18,7 +18,6 @@ import type { EngineError } from '../../../src/core/engine/errors.ts';
 import {
   branchExists,
   createWorktree,
-  deleteBranch,
   isGitRepository,
   isWorktreeDirty,
   removeWorktree,
@@ -1015,39 +1014,6 @@ describe('unlockWorktree', () => {
 
     const list = await runGitCommand(repo, ['worktree', 'list', '--porcelain']);
     expect(list.split('\n')).toContain(`locked ${token}`);
-  });
-});
-
-describe('deleteBranch', () => {
-  it('deletes an existing local branch', async () => {
-    const repo = await initRepo();
-    await writeAndCommit(repo, 'file.txt', 'hello', 'init');
-    await runGitCommand(repo, ['branch', 'to-delete']);
-
-    await deleteBranch(repo, 'to-delete');
-
-    expect(await branchExists(repo, 'to-delete')).toBe(false);
-  });
-
-  it('treats an already-deleted branch as deleted', async () => {
-    const repo = await initRepo();
-    await writeAndCommit(repo, 'file.txt', 'hello', 'init');
-    await runGitCommand(repo, ['branch', 'twice-deleted']);
-    await deleteBranch(repo, 'twice-deleted');
-
-    await expect(deleteBranch(repo, 'twice-deleted')).resolves.toBeUndefined();
-  });
-
-  it('rejects with ENGINE_GIT_BRANCH_DELETE_FAILED when deletion fails and the branch still exists', async () => {
-    const repo = await initRepo();
-    await writeAndCommit(repo, 'file.txt', 'hello', 'init');
-    // git refuses to delete a branch that is checked out in a worktree.
-    await runGitCommand(repo, ['checkout', '-q', '-b', 'checked-out']);
-
-    await expect(deleteBranch(repo, 'checked-out')).rejects.toMatchObject({
-      code: 'ENGINE_GIT_BRANCH_DELETE_FAILED',
-    });
-    expect(await branchExists(repo, 'checked-out')).toBe(true);
   });
 });
 

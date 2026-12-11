@@ -4,6 +4,10 @@ allOf:
   - $ref: node.yaml
   - type: object
     properties:
+      retries:
+        not: {}
+        description: >-
+          Not supported on a worktree node. Set retries on the nodes inside it.
       worktree:
         type: object
         description: >-

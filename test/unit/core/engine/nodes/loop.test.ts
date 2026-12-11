@@ -1425,6 +1425,16 @@ describe('LoopNode', () => {
   });
 
   describe('parse', () => {
+    it('rejects a loop that declares retries, pointing the author at the nodes inside it', () => {
+      expect(() =>
+        LoopNode.parse({
+          id: 'l1',
+          retries: { max_attempts: 1 },
+          loop: { max_iterations: 1, nodes: [{ id: 's', bash: 'true' }] },
+        })
+      ).toThrow('retries is not supported on a loop node; set retries on the nodes inside it');
+    });
+
     it('throws a ZodError when id contains invalid characters', () => {
       expect(() =>
         LoopNode.parse({

@@ -4,6 +4,10 @@ allOf:
   - $ref: node.yaml
   - type: object
     properties:
+      retries:
+        not: {}
+        description: >-
+          Not supported on a loop node. Set retries on the nodes inside it.
       loop:
         type: object
         description: Run a series of nodes in a loop until a condition is met.
