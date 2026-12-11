@@ -40,6 +40,32 @@ allOf:
               Defaults to a per-repository directory under Heimdall's data directory, outside the
               repository's working tree. A relative path resolves against the node's working
               directory. Supports ${{ }} interpolation, evaluated at entry.
+          cleanup:
+            type: [boolean, string]
+            title: Whether to remove the worktree after its body succeeds
+            default: true
+            description: >-
+              A boolean, or a CEL expression evaluated at a checkpoint once the body has
+              completed — see `worktree_self_at_checkpoint` below. A worktree holding uncommitted
+              changes is kept unless force_cleanup is true; ignored files do not count. When
+              false, the worktree is kept as it is. The branch is never deleted.
+          force_cleanup:
+            type: [boolean, string]
+            title: Whether cleanup also removes a worktree holding uncommitted changes
+            default: false
+            description: >-
+              A boolean, or a CEL expression. Read only when cleanup or cleanup_on_failure is
+              about to keep a worktree because of uncommitted changes, and evaluated with the same
+              context as that field. The uncommitted changes are discarded.
+          cleanup_on_failure:
+            type: [boolean, string]
+            title: Whether to remove the worktree after its body fails
+            default: false
+            description: >-
+              A boolean, or a CEL expression evaluated while the node is still active — see
+              `worktree_self_when_active` below. Applies when a body node fails or exits the
+              workflow as a failure. A node that is cancelled or times out always keeps its
+              worktree.
           nodes:
             type: array
             title: Nodes run inside the worktree
@@ -87,8 +113,14 @@ $defs:
       - path
       - branch
       - base_commit
+  worktree_self_when_active:
+    title: What self carries at this worktree's cleanup_on_failure expression
+    description: The body's results are not available.
+    allOf:
+      - $ref: 'expression_context.yaml#/$defs/self_at_entry'
+      - $ref: '#/$defs/worktree_attributes'
   worktree_self_at_checkpoint:
-    title: What self carries at this worktree's outputs expressions
+    title: What self carries at this worktree's outputs and cleanup expressions
     description: >-
       Everything a checkpoint binds — see `schemas/expression_context.yaml` — plus this worktree's
       attributes. After a break in the body, `self.nodes` holds only the body nodes that completed

@@ -151,21 +151,31 @@ export const branchExists = async (
 };
 
 const WORKTREE_FIELD_PREFIX = 'worktree ';
+const HEAD_FIELD_PREFIX = 'HEAD ';
+
+interface WorktreeRecord {
+  readonly path: string;
+  readonly head: string;
+}
 
 /**
- * Path of the worktree locked with `reason` in a `worktree list --porcelain -z` listing. Without
- * `-z` git leaves paths unescaped, so a path containing a newline can forge a record.
+ * The worktree locked with `reason` in a `worktree list --porcelain -z` listing. Without `-z` git
+ * leaves paths unescaped, so a path containing a newline can forge a record.
  */
-const lockedWorktreePath = (listing: string, reason: string): string | undefined => {
+const lockedWorktree = (listing: string, reason: string): WorktreeRecord | undefined => {
   let path: string | undefined;
+  let head = '';
 
   for (const field of listing.split('\0')) {
     if (field === '') {
       path = undefined;
+      head = '';
     } else if (field.startsWith(WORKTREE_FIELD_PREFIX)) {
       path = field.slice(WORKTREE_FIELD_PREFIX.length);
-    } else if (field === `locked ${reason}`) {
-      return path;
+    } else if (field.startsWith(HEAD_FIELD_PREFIX)) {
+      head = field.slice(HEAD_FIELD_PREFIX.length);
+    } else if (field === `locked ${reason}` && path !== undefined) {
+      return { path, head };
     }
   }
 
@@ -196,7 +206,7 @@ const cleanupFailedWorktree = async ({
       `git could not list worktrees to locate the created one (${failureDetail(listing)})`
     );
   } else {
-    const createdPath = lockedWorktreePath(listing.stdout, lockReason);
+    const createdPath = lockedWorktree(listing.stdout, lockReason)?.path;
 
     if (createdPath !== undefined) {
       const removal = await runGit(cwd, [
@@ -316,7 +326,7 @@ const findOwnedWorktree = async (
   worktreePath: string,
   token: string,
   signal: AbortSignal | undefined
-): Promise<string | undefined> => {
+): Promise<WorktreeRecord | undefined> => {
   const listing = await runGit(cwd, ['worktree', 'list', '--porcelain', '-z'], signal);
 
   if (listing.exitCode !== 0) {
@@ -326,16 +336,40 @@ const findOwnedWorktree = async (
     );
   }
 
-  const ownedPath = lockedWorktreePath(listing.stdout, token);
+  const owned = lockedWorktree(listing.stdout, token);
 
-  if (ownedPath !== undefined && ownedPath !== (await canonicalPath(cwd, worktreePath))) {
+  if (owned !== undefined && owned.path !== (await canonicalPath(cwd, worktreePath))) {
     throw new EngineError(
-      `The given token locks the worktree at '${ownedPath}', not '${worktreePath}'`,
+      `The given token locks the worktree at '${owned.path}', not '${worktreePath}'`,
       'ENGINE_GIT_WORKTREE_NOT_OWNED'
     );
   }
 
-  return ownedPath;
+  return owned;
+};
+
+/**
+ * Commit the worktree's HEAD is at. Still answers after the worktree's directory has been deleted.
+ *
+ * @throws EngineError `ENGINE_GIT_WORKTREE_NOT_OWNED` when `token` does not lock the worktree at
+ * `worktreePath`.
+ */
+export const worktreeHead = async (
+  cwd: string,
+  worktreePath: string,
+  token: string,
+  options: GitOptions = {}
+): Promise<string> => {
+  const owned = await findOwnedWorktree(cwd, worktreePath, token, options.signal);
+
+  if (owned === undefined) {
+    throw new EngineError(
+      `Worktree at '${worktreePath}' is not locked under the given token`,
+      'ENGINE_GIT_WORKTREE_NOT_OWNED'
+    );
+  }
+
+  return owned.head;
 };
 
 /**
@@ -352,7 +386,7 @@ export const unlockWorktree = async (
   options: GitOptions = {}
 ): Promise<void> => {
   const { signal } = options;
-  const ownedPath = await findOwnedWorktree(cwd, worktreePath, token, signal);
+  const ownedPath = (await findOwnedWorktree(cwd, worktreePath, token, signal))?.path;
 
   if (ownedPath === undefined) {
     throw new EngineError(
@@ -373,7 +407,7 @@ export const unlockWorktree = async (
 
 /**
  * True when the worktree holds uncommitted tracked changes or untracked files. Ignored files
- * never count as dirty.
+ * never count as dirty, and neither does a worktree whose directory no longer exists.
  *
  * @throws EngineError `ENGINE_GIT_STATUS_FAILED` when the status read fails.
  */
@@ -381,6 +415,10 @@ export const isWorktreeDirty = async (
   worktreePath: string,
   options: GitOptions = {}
 ): Promise<boolean> => {
+  if (!(await pathExists(worktreePath))) {
+    return false;
+  }
+
   const result = await runGit(worktreePath, ['status', '--porcelain'], options.signal);
 
   if (result.exitCode !== 0) {
@@ -408,7 +446,7 @@ export const removeWorktree = async (
   options: GitOptions = {}
 ): Promise<void> => {
   const { signal } = options;
-  const ownedPath = await findOwnedWorktree(cwd, worktreePath, token, signal);
+  const ownedPath = (await findOwnedWorktree(cwd, worktreePath, token, signal))?.path;
 
   if (ownedPath === undefined) {
     if (await pathExists(worktreePath)) {

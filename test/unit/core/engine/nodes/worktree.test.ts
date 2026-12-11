@@ -1,15 +1,29 @@
 import '../../../../../src/core/engine/nodes/bash.ts';
 import '../../../../../src/core/engine/nodes/break.ts';
 
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ZodError } from 'zod';
 
 import { validateNodeIds } from '../../../../../src/core/engine/dag-utils.ts';
+import type { WorktreeCleanupFailedEvent } from '../../../../../src/core/engine/emitter.ts';
 import { createEngineEmitter } from '../../../../../src/core/engine/emitter.ts';
 import { EngineConfigError } from '../../../../../src/core/engine/errors.ts';
+import {
+  createWorktree,
+  isGitRepository,
+  isWorktreeDirty,
+  removeWorktree,
+  resolveRef,
+  unlockWorktree,
+  worktreeHead,
+} from '../../../../../src/core/engine/git.ts';
 import type { ExecutionContext } from '../../../../../src/core/engine/nodes/base.ts';
 import { BashNode } from '../../../../../src/core/engine/nodes/bash.ts';
 import { WorktreeNode } from '../../../../../src/core/engine/nodes/worktree.ts';
+import { runScheduler } from '../../../../../src/core/engine/scheduler.ts';
+
+vi.mock('../../../../../src/core/engine/git.ts');
+vi.mock('../../../../../src/core/engine/scheduler.ts');
 
 const body = [{ id: 'step', bash: 'true' }];
 
@@ -55,6 +69,33 @@ describe('WorktreeNode', () => {
       ['no body', { branch: 'feature/x' }],
     ])('rejects a node that declares %s', (_label, worktree) => {
       expect(() => WorktreeNode.parse({ id: 'wt', worktree })).toThrow(ZodError);
+    });
+
+    describe.each(['cleanup', 'force_cleanup', 'cleanup_on_failure'])('%s', (flag) => {
+      it.each([
+        ['a boolean', false],
+        ['a CEL string', 'self.nodes.step.output == "ok"'],
+      ])('accepts %s', (_label, value) => {
+        expect(() =>
+          WorktreeNode.parse({
+            id: 'wt',
+            worktree: { branch: 'feature/x', nodes: body, [flag]: value },
+          })
+        ).not.toThrow();
+      });
+
+      it.each([
+        ['a number', 1],
+        ['a list', [true]],
+        ['an object', { value: true }],
+      ])('rejects %s', (_label, value) => {
+        expect(() =>
+          WorktreeNode.parse({
+            id: 'wt',
+            worktree: { branch: 'feature/x', nodes: body, [flag]: value },
+          })
+        ).toThrow(ZodError);
+      });
     });
   });
 
@@ -187,6 +228,199 @@ describe('WorktreeNode', () => {
     it('fails with ENGINE_CEL_ERROR when the branch expression cannot be evaluated', async () => {
       await expect(run({ branch: '${{ inputs.missing }}' })).rejects.toMatchObject({
         code: 'ENGINE_CEL_ERROR',
+      });
+    });
+  });
+
+  describe('when git fails during cleanup', () => {
+    const worktreePath = '/tmp/worktrees/cleanup';
+
+    /** Runs the node past provisioning and its body, recording the worktree events it fires. */
+    const runProvisioned = async (
+      flags: Record<string, unknown> = {}
+    ): Promise<{
+      outcome: unknown;
+      events: string[];
+      cleanupFailed: WorktreeCleanupFailedEvent[];
+    }> => {
+      const emitter = createEngineEmitter();
+      const events: string[] = [];
+      const cleanupFailed: WorktreeCleanupFailedEvent[] = [];
+      emitter.on('worktree_removed', () => events.push('removed'));
+      emitter.on('worktree_preserved', (event) => events.push(`preserved:${event.reason}`));
+      emitter.on('worktree_cleanup_failed', (event) => {
+        events.push('cleanup_failed');
+        cleanupFailed.push(event);
+      });
+
+      const outcome = await WorktreeNode.parse({
+        id: 'wt',
+        name: 'Isolated build',
+        worktree: {
+          branch: 'feature/cleanup',
+          dir: '/tmp/worktrees',
+          name: 'cleanup',
+          nodes: body,
+          ...flags,
+        },
+      }).run({
+        ctx: makeCtx(),
+        emitter,
+        signal: new AbortController().signal,
+        runId: 'run-1',
+        instancePath: ['wt'],
+      });
+
+      return { outcome, events, cleanupFailed };
+    };
+
+    beforeEach(() => {
+      vi.mocked(isGitRepository).mockResolvedValue(true);
+      vi.mocked(resolveRef).mockResolvedValue('base-sha');
+      vi.mocked(createWorktree).mockResolvedValue('token');
+      vi.mocked(worktreeHead).mockResolvedValue('head-sha');
+      vi.mocked(isWorktreeDirty).mockResolvedValue(false);
+      vi.mocked(runScheduler).mockResolvedValue({
+        outcome: 'completed',
+        success: true,
+        nodeResults: new Map(),
+      });
+    });
+
+    afterEach(() => {
+      vi.resetAllMocks();
+    });
+
+    describe('after the body succeeds', () => {
+      it('reports cleanup_failed with the git error and completes with the worktree kept when removal fails', async () => {
+        const gitError = new Error('remove failed');
+        vi.mocked(removeWorktree).mockRejectedValue(gitError);
+
+        const { outcome, events, cleanupFailed } = await runProvisioned();
+
+        expect(outcome).toMatchObject({
+          status: 'completed',
+          result: { path: worktreePath, removed: false },
+        });
+        expect(events).toEqual(['cleanup_failed']);
+        expect(cleanupFailed).toEqual([
+          {
+            nodeId: 'wt',
+            nodeName: 'Isolated build',
+            path: worktreePath,
+            branch: 'feature/cleanup',
+            error: gitError,
+          },
+        ]);
+        expect(unlockWorktree).not.toHaveBeenCalled();
+      });
+
+      it('reports cleanup_failed and completes when unlocking a worktree kept by cleanup false fails', async () => {
+        const gitError = new Error('unlock failed');
+        vi.mocked(unlockWorktree).mockRejectedValue(gitError);
+
+        const { outcome, events, cleanupFailed } = await runProvisioned({ cleanup: false });
+
+        expect(outcome).toMatchObject({
+          status: 'completed',
+          result: { path: worktreePath, removed: false },
+        });
+        expect(events).toEqual(['cleanup_failed']);
+        expect(cleanupFailed[0]?.error).toBe(gitError);
+      });
+
+      it('reports cleanup_failed and completes when unlocking a worktree kept for its uncommitted changes fails', async () => {
+        const gitError = new Error('unlock failed');
+        vi.mocked(isWorktreeDirty).mockResolvedValue(true);
+        vi.mocked(unlockWorktree).mockRejectedValue(gitError);
+
+        const { outcome, events, cleanupFailed } = await runProvisioned();
+
+        expect(outcome).toMatchObject({
+          status: 'completed',
+          result: { path: worktreePath, removed: false },
+        });
+        expect(events).toEqual(['cleanup_failed']);
+        expect(cleanupFailed[0]?.error).toBe(gitError);
+        expect(removeWorktree).not.toHaveBeenCalled();
+      });
+
+      it('reports cleanup_failed and completes with the worktree untouched when reading its status fails', async () => {
+        const gitError = new Error('status failed');
+        vi.mocked(isWorktreeDirty).mockRejectedValue(gitError);
+
+        const { outcome, events, cleanupFailed } = await runProvisioned();
+
+        expect(outcome).toMatchObject({
+          status: 'completed',
+          result: { path: worktreePath, removed: false },
+        });
+        expect(events).toEqual(['cleanup_failed']);
+        expect(cleanupFailed[0]?.error).toBe(gitError);
+        expect(removeWorktree).not.toHaveBeenCalled();
+        expect(unlockWorktree).not.toHaveBeenCalled();
+      });
+    });
+
+    describe('after the body exits the workflow successfully', () => {
+      it('reports cleanup_failed and still exits with the body reason when removal fails', async () => {
+        const gitError = new Error('remove failed');
+        vi.mocked(runScheduler).mockResolvedValue({
+          outcome: 'exited',
+          success: true,
+          exitReason: 'nothing to do',
+          nodeResults: new Map(),
+        });
+        vi.mocked(removeWorktree).mockRejectedValue(gitError);
+
+        const { outcome, events, cleanupFailed } = await runProvisioned();
+
+        expect(outcome).toEqual({ status: 'exited', reason: 'nothing to do', failure: false });
+        expect(events).toEqual(['cleanup_failed']);
+        expect(cleanupFailed[0]?.error).toBe(gitError);
+      });
+    });
+
+    describe('after the body fails', () => {
+      beforeEach(() => {
+        vi.mocked(runScheduler).mockResolvedValue({
+          outcome: 'completed',
+          success: false,
+          nodeResults: new Map(),
+        });
+      });
+
+      it('keeps the body failure unchanged when removal fails', async () => {
+        const gitError = new Error('remove failed');
+        vi.mocked(removeWorktree).mockRejectedValue(gitError);
+
+        const { outcome, events, cleanupFailed } = await runProvisioned({
+          cleanup_on_failure: true,
+        });
+
+        expect(outcome).toMatchObject({
+          status: 'failed',
+          error: { code: 'ENGINE_WORKTREE_BODY_FAILED' },
+        });
+        expect(events).toEqual(['cleanup_failed']);
+        expect(cleanupFailed[0]?.error).toBe(gitError);
+      });
+
+      it('keeps the body failure unchanged and the worktree untouched when reading its status fails', async () => {
+        const gitError = new Error('status failed');
+        vi.mocked(isWorktreeDirty).mockRejectedValue(gitError);
+
+        const { outcome, events, cleanupFailed } = await runProvisioned({
+          cleanup_on_failure: true,
+        });
+
+        expect(outcome).toMatchObject({
+          status: 'failed',
+          error: { code: 'ENGINE_WORKTREE_BODY_FAILED' },
+        });
+        expect(events).toEqual(['cleanup_failed']);
+        expect(cleanupFailed[0]?.error).toBe(gitError);
+        expect(removeWorktree).not.toHaveBeenCalled();
       });
     });
   });
