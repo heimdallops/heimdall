@@ -689,6 +689,48 @@ nodes:
     });
   });
 
+  describe('workflow.run — instance identity', () => {
+    it("passes a top-level node the run's own id and an instance path of just its own id", async () => {
+      const captured: NodeRunOptions[] = [];
+
+      class IdentityCapturingNode extends BaseNode<NodeRunCompleted> {
+        public static matches(raw: Record<string, unknown>): boolean {
+          return 'test_capture_identity' in raw;
+        }
+
+        public static parse(raw: Record<string, unknown>): BaseNode {
+          return new IdentityCapturingNode({ id: raw['id'] as string });
+        }
+
+        public override run(options: NodeRunOptions): Promise<NodeRunCompleted> {
+          captured.push(options);
+
+          return Promise.resolve({ status: 'completed', result: {} });
+        }
+      }
+      nodeRegistry.register(IdentityCapturingNode);
+
+      const yaml = `
+name: identity
+nodes:
+  - id: probe
+    test_capture_identity: true
+`;
+
+      await (await Workflow.from(yaml)).run({ inputs: {} });
+      await (await Workflow.from(yaml)).run({ inputs: {} });
+
+      expect(captured).toHaveLength(2);
+      const [first, second] = captured as [NodeRunOptions, NodeRunOptions];
+      expect(first.instancePath).toEqual(['probe']);
+      expect(first.ctx.heimdall.session_dir).toBe(
+        join(xdgRoot, 'heimdall', 'runs', first.runId, 'session')
+      );
+      expect(first.runId).not.toBe('');
+      expect(second.runId).not.toBe(first.runId);
+    });
+  });
+
   // -------------------------------------------------------------------------
   // workflow.run — cancellation via the signal option
   // -------------------------------------------------------------------------
