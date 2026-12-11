@@ -90,8 +90,7 @@ export interface LoopScopeEntry extends ScopeEntryBase {
 
 export interface WorktreeScopeEntry extends ScopeEntryBase {
   readonly path: string;
-  // Absent in detached mode.
-  readonly branch?: string | undefined;
+  readonly branch: string;
   readonly base_commit: string;
 }
 

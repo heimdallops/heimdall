@@ -22,6 +22,7 @@ import {
   isGitRepository,
   isWorktreeDirty,
   removeWorktree,
+  repoCommonDir,
   repoToplevel,
   resolveRef,
   unlockWorktree,
@@ -192,6 +193,26 @@ describe('repoToplevel', () => {
 
     expect(err).toMatchObject({ name: 'EngineError', code: 'ENGINE_GIT_NOT_A_REPOSITORY' });
     expect((err as Error).message).toContain(plainDir);
+  });
+});
+
+describe('repoCommonDir', () => {
+  it("resolves to the main repository's git directory from inside one of its worktrees", async () => {
+    const repo = await initRepo();
+    await writeAndCommit(repo, 'file.txt', 'hello', 'init');
+    const parent = await makeTempDir('heimdall-git-test-wt-');
+    const worktreePath = join(parent, 'wt');
+    await createWorktree({ cwd: repo, path: worktreePath, base: 'trunk', branch: 'feature-a' });
+
+    expect(await repoCommonDir(worktreePath)).toBe(join(await realpath(repo), '.git'));
+  });
+
+  it('rejects with ENGINE_GIT_NOT_A_REPOSITORY for a path outside any repository', async () => {
+    const dir = await makeTempDir('heimdall-git-test-plain-');
+
+    await expect(repoCommonDir(dir)).rejects.toMatchObject({
+      code: 'ENGINE_GIT_NOT_A_REPOSITORY',
+    });
   });
 });
 

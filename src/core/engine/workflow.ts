@@ -6,10 +6,10 @@ import './nodes/approval.ts';
 import './nodes/bash.ts';
 import './nodes/exit.ts';
 import './nodes/loop.ts';
+import './nodes/worktree.ts';
 
 import { randomUUID } from 'node:crypto';
 import { mkdir, rm } from 'node:fs/promises';
-import { homedir } from 'node:os';
 import { join } from 'node:path';
 
 import { load as loadYaml } from 'js-yaml';
@@ -22,6 +22,7 @@ import {
   validateNodeIds,
   validateNoNodeTypes,
 } from './dag-utils.ts';
+import { heimdallDataDir } from './data-dir.ts';
 import type { EngineEmitter } from './emitter.ts';
 import { createEngineEmitter } from './emitter.ts';
 import { EngineConfigError, EngineError, EngineValidationError } from './errors.ts';
@@ -131,15 +132,8 @@ export class Workflow {
     const cwd = options.cwd ?? process.cwd();
     const adapterFactory = options.adapterFactory ?? createAdapterFactory();
 
-    // An unset or empty XDG_DATA_HOME falls back to the default; otherwise the run dir
-    // would resolve relative to cwd.
-    const xdgDataHome = process.env['XDG_DATA_HOME']?.trim();
-    const dataHome =
-      xdgDataHome === undefined || xdgDataHome === ''
-        ? join(homedir(), '.local', 'share')
-        : xdgDataHome;
     const runId = randomUUID();
-    const runDir = join(dataHome, 'heimdall', 'runs', runId);
+    const runDir = join(heimdallDataDir(), 'runs', runId);
     const sessionDir = join(runDir, 'session');
 
     let result: WorkflowResult | undefined;
