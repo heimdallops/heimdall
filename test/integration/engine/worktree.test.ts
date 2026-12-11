@@ -1642,4 +1642,434 @@ nodes:
       });
     });
   });
+
+  describe('worktree nodes running at the same time', () => {
+    it('runs independent worktree nodes concurrently, each committing to its own branch without touching the other', async () => {
+      const repo = await initRepo();
+      const meeting = await makeTempDir('heimdall-worktree-test-meeting-');
+      // Each body waits for the other's marker, so the run only succeeds if both bodies overlap.
+      const body = (own: string, other: string): string => `
+            touch '${join(meeting, own)}'
+            for attempt in $(seq 1 200); do
+              [ -e '${join(meeting, other)}' ] && break
+              sleep 0.05
+            done
+            [ -e '${join(meeting, other)}' ] || exit 1
+            echo ${own} > made.txt
+            git add -A
+            git commit --quiet -m ${own}`;
+      const yaml = `
+name: concurrent
+nodes:
+  - id: left
+    worktree:
+      branch: feature/left
+      nodes:
+        - id: left_body
+          bash: |${body('left', 'right')}
+  - id: right
+    worktree:
+      branch: feature/right
+      nodes:
+        - id: right_body
+          bash: |${body('right', 'left')}
+`;
+
+      const outcome = await runWorkflow(yaml, repo);
+
+      expect(outcome.result.success).toBe(true);
+      expect(await git(repo, 'show', 'feature/left:made.txt')).toBe('left');
+      expect(await git(repo, 'show', 'feature/right:made.txt')).toBe('right');
+      expect(outcome.removed.map((event) => event.branch).sort()).toEqual([
+        'feature/left',
+        'feature/right',
+      ]);
+      expect(new Set(outcome.removed.map((event) => event.path)).size).toBe(2);
+      expect(await registeredWorktrees(repo)).toEqual([]);
+      expect(await git(repo, 'status', '--porcelain')).toBe('');
+    });
+
+    it('lets a running worktree node finish and clean up when a sibling worktree node fails', async () => {
+      const repo = await initRepo();
+      const meeting = await makeTempDir('heimdall-worktree-test-meeting-');
+      const rightStarted = join(meeting, 'right-started');
+      const leftFailing = join(meeting, 'left-failing');
+      const yaml = `
+name: sibling-failure
+nodes:
+  - id: left
+    worktree:
+      branch: feature/left
+      nodes:
+        - id: left_body
+          bash: |
+            until [ -e '${rightStarted}' ]; do sleep 0.05; done
+            touch '${leftFailing}'
+            exit 1
+  - id: right
+    worktree:
+      branch: feature/right
+      nodes:
+        - id: right_body
+          bash: |
+            touch '${rightStarted}'
+            until [ -e '${leftFailing}' ]; do sleep 0.05; done
+            sleep 1
+            echo right > made.txt
+            git add -A
+            git commit --quiet -m right
+`;
+
+      const outcome = await runWorkflow(yaml, repo);
+
+      expect(outcome.result.success).toBe(false);
+      expect(outcome.failed.has('left')).toBe(true);
+      expect(outcome.completed.get('right')?.['removed']).toBe(true);
+      expect(await git(repo, 'show', 'feature/right:made.txt')).toBe('right');
+      expect(outcome.preserved.map((event) => `${event.nodeId}:${event.reason}`)).toEqual([
+        'left:failure',
+      ]);
+      expect(outcome.removed.map((event) => event.nodeId)).toEqual(['right']);
+    });
+
+    it('keeps a running worktree locked with reason aborted when a sibling worktree node exits the workflow', async () => {
+      const repo = await initRepo();
+      const rightStarted = join(await makeTempDir('heimdall-worktree-test-meeting-'), 'started');
+      const yaml = `
+name: sibling-exit
+nodes:
+  - id: left
+    worktree:
+      branch: feature/left
+      nodes:
+        - id: wait
+          bash: until [ -e '${rightStarted}' ]; do sleep 0.05; done
+        - id: done
+          depends_on: [wait]
+          exit:
+            reason: nothing to do
+            failure: false
+  - id: right
+    worktree:
+      branch: feature/right
+      name: right
+      nodes:
+        - id: right_body
+          bash: |
+            touch '${rightStarted}'
+            sleep 30
+`;
+
+      const outcome = await runWorkflow(yaml, repo);
+
+      expect(outcome.result).toEqual({ success: true, exitReason: 'nothing to do' });
+      expect(outcome.removed.map((event) => event.nodeId)).toEqual(['left']);
+      expect(outcome.preserved.map((event) => `${event.nodeId}:${event.reason}`)).toEqual([
+        'right:aborted',
+      ]);
+      expect(await isLocked(repo, join(worktreesDir(repo), 'right'))).toBe(true);
+    });
+
+    it('fails exactly one of two concurrent worktree nodes that claim the same branch', async () => {
+      const repo = await initRepo();
+      const yaml = `
+name: same-branch
+nodes:
+  - id: left
+    worktree:
+      branch: feature/contested
+      nodes:
+        - id: left_body
+          bash: 'true'
+  - id: right
+    worktree:
+      branch: feature/contested
+      nodes:
+        - id: right_body
+          bash: 'true'
+`;
+
+      const outcome = await runWorkflow(yaml, repo);
+
+      expect(outcome.result.success).toBe(false);
+      expect(outcome.completed.has('left')).not.toBe(outcome.completed.has('right'));
+      // Git reports the losing claim as an existing branch or, while the winner is still writing
+      // the ref, as a failed creation.
+      expect([...outcome.failed.values()].map(errorCodes)).toEqual([
+        expect.arrayContaining([
+          expect.stringMatching(/^ENGINE_WORKTREE_(BRANCH_EXISTS|CREATE_ERROR)$/),
+        ]),
+      ]);
+      expect(await registeredWorktrees(repo)).toEqual([]);
+      expect(await branches(repo)).toContain('feature/contested');
+    });
+  });
+
+  describe('composition with loops', () => {
+    it("stops the loop at the iteration whose worktree body fails, keeping only that iteration's worktree", async () => {
+      const repo = await initRepo();
+      const yaml = `
+name: failing-iteration
+nodes:
+  - id: repeat
+    loop:
+      max_iterations: 3
+      nodes:
+        - id: wt
+          worktree:
+            branch: feature/failing-\${{ scopes.repeat.index }}
+            name: failing-\${{ scopes.repeat.index }}
+            nodes:
+              - id: body
+                bash: '[ "\${{ scopes.repeat.index }}" = "0" ]'
+`;
+
+      const outcome = await runWorkflow(yaml, repo);
+
+      const kept = join(worktreesDir(repo), 'failing-1');
+      expect(outcome.result.success).toBe(false);
+      expect(outcome.removed.map((event) => event.branch)).toEqual(['feature/failing-0']);
+      expect(outcome.preserved.map((event) => `${event.branch}:${event.reason}`)).toEqual([
+        'feature/failing-1:failure',
+      ]);
+      expect(await registeredWorktrees(repo)).toEqual([kept]);
+      expect(await isLocked(repo, kept)).toBe(true);
+      expect(await branches(repo)).not.toContain('feature/failing-2');
+    });
+
+    it("removes each iteration's worktree and leaves one branch per iteration", async () => {
+      const repo = await initRepo();
+      const yaml = `
+name: worktree-per-iteration
+nodes:
+  - id: repeat
+    loop:
+      max_iterations: 2
+      nodes:
+        - id: wt
+          worktree:
+            branch: feature/iteration-\${{ scopes.repeat.index }}
+            nodes:
+              - id: commit
+                bash: |
+                  echo "\${{ scopes.repeat.index }}" > made.txt
+                  git add -A
+                  git commit --quiet -m work
+`;
+
+      const outcome = await runWorkflow(yaml, repo);
+
+      expect(outcome.result.success).toBe(true);
+      expect(worktreeEvents(outcome)).toEqual(['removed', 'removed']);
+      expect(outcome.removed.map((event) => event.branch)).toEqual([
+        'feature/iteration-0',
+        'feature/iteration-1',
+      ]);
+      expect(await registeredWorktrees(repo)).toEqual([]);
+      expect(await git(repo, 'show', 'feature/iteration-0:made.txt')).toBe('0');
+      expect(await git(repo, 'show', 'feature/iteration-1:made.txt')).toBe('1');
+    });
+
+    it('lets the body of a worktree inside a loop read both the iteration and the worktree', async () => {
+      const repo = await initRepo();
+      const yaml = `
+name: worktree-in-loop-scopes
+nodes:
+  - id: repeat
+    loop:
+      max_iterations: 2
+      nodes:
+        - id: wt
+          worktree:
+            branch: feature/in-loop-\${{ scopes.repeat.index }}
+            nodes:
+              - id: read
+                bash: printf '%s' "\${{ scopes.repeat.index }}@\${{ scopes.wt.branch }}" > "$HEIMDALL_OUTPUT"
+`;
+
+      const outcome = await runWorkflow(yaml, repo);
+
+      expect(outputOf(outcome, 'read')).toBe('1@feature/in-loop-1');
+    });
+
+    it('lets the body of a loop inside a worktree read both the worktree and the iteration', async () => {
+      const repo = await initRepo();
+      const yaml = `
+name: loop-in-worktree-scopes
+nodes:
+  - id: wt
+    worktree:
+      branch: feature/around-loop
+      nodes:
+        - id: repeat
+          loop:
+            max_iterations: 2
+            nodes:
+              - id: read
+                bash: printf '%s' "\${{ scopes.wt.branch }}#\${{ scopes.repeat.index }}" > "$HEIMDALL_OUTPUT"
+`;
+
+      const outcome = await runWorkflow(yaml, repo);
+
+      expect(outputOf(outcome, 'read')).toBe('feature/around-loop#1');
+    });
+
+    it('ends only the worktree body at a break inside it, leaving the enclosing loop running', async () => {
+      const repo = await initRepo();
+      const yaml = `
+name: break-in-worktree-in-loop
+nodes:
+  - id: repeat
+    loop:
+      max_iterations: 2
+      nodes:
+        - id: wt
+          worktree:
+            branch: feature/broken-\${{ scopes.repeat.index }}
+            nodes:
+              - id: stop
+                break:
+              - id: never
+                depends_on: [stop]
+                bash: 'true'
+`;
+
+      const outcome = await runWorkflow(yaml, repo);
+
+      expect(outcome.result.success).toBe(true);
+      expect(outcome.started).not.toContain('never');
+      expect(outcome.completed.get('repeat')?.['iterations']).toBe(2n);
+      expect(await branches(repo)).toEqual(
+        expect.arrayContaining(['feature/broken-0', 'feature/broken-1'])
+      );
+    });
+
+    it("ends the loop at a break that follows a worktree node, after that iteration's worktree is removed", async () => {
+      const repo = await initRepo();
+      const yaml = `
+name: break-after-worktree
+nodes:
+  - id: repeat
+    loop:
+      max_iterations: 3
+      nodes:
+        - id: wt
+          worktree:
+            branch: feature/until-break-\${{ scopes.repeat.index }}
+            nodes:
+              - id: body
+                bash: 'true'
+        - id: stop
+          depends_on: [wt]
+          if: scopes.repeat.index == 1
+          break:
+`;
+
+      const outcome = await runWorkflow(yaml, repo);
+
+      expect(outcome.result.success).toBe(true);
+      expect(outcome.removed.map((event) => event.branch)).toEqual([
+        'feature/until-break-0',
+        'feature/until-break-1',
+      ]);
+      expect(await registeredWorktrees(repo)).toEqual([]);
+    });
+  });
+
+  describe('nested worktrees', () => {
+    it("runs the inner body in its own worktree, started from the outer worktree's HEAD", async () => {
+      const repo = await initRepo();
+      const yaml = `
+name: nested
+nodes:
+  - id: parent
+    worktree:
+      branch: feature/outer
+      cleanup: false
+      nodes:
+        - id: commit
+          bash: |
+            echo outer > outer.txt
+            git add -A
+            git commit --quiet -m outer
+        - id: child
+          depends_on: [commit]
+          worktree:
+            branch: feature/inner
+            cleanup: false
+            nodes:
+              - id: where
+                bash: printf '%s' "$(pwd -P)|$(cat outer.txt)" > "$HEIMDALL_OUTPUT"
+              - id: read
+                bash: printf '%s' "\${{ scopes.parent.path }}|\${{ scopes.child.path }}|\${{ scopes.child.base_commit }}" > "$HEIMDALL_OUTPUT"
+`;
+
+      const outcome = await runWorkflow(yaml, repo);
+
+      const outerPath = outcome.completed.get('parent')?.['path'] as string;
+      const innerPath = outcome.completed.get('child')?.['path'] as string;
+      const outerHead = await git(repo, 'rev-parse', 'feature/outer');
+      expect(innerPath).not.toBe(outerPath);
+      expect(outputOf(outcome, 'where')).toBe(`${innerPath}|outer`);
+      expect(outputOf(outcome, 'read')).toBe(`${outerPath}|${innerPath}|${outerHead}`);
+      expect((await registeredWorktrees(repo)).sort()).toEqual([outerPath, innerPath].sort());
+    });
+
+    it('removes both worktrees and keeps both branches when the nested bodies succeed', async () => {
+      const repo = await initRepo();
+      const yaml = `
+name: nested-cleanup
+nodes:
+  - id: parent
+    worktree:
+      branch: feature/outer
+      nodes:
+        - id: child
+          worktree:
+            branch: feature/inner
+            nodes:
+              - id: body
+                bash: 'true'
+`;
+
+      const outcome = await runWorkflow(yaml, repo);
+
+      expect(outcome.result.success).toBe(true);
+      expect(outcome.removed.map((event) => event.nodeId)).toEqual(['child', 'parent']);
+      expect(await registeredWorktrees(repo)).toEqual([]);
+      expect(await branches(repo)).toEqual(
+        expect.arrayContaining(['feature/outer', 'feature/inner'])
+      );
+    });
+
+    it('keeps both worktrees locked when the inner body fails', async () => {
+      const repo = await initRepo();
+      const yaml = `
+name: nested-failure
+nodes:
+  - id: parent
+    worktree:
+      branch: feature/outer
+      name: outer
+      nodes:
+        - id: child
+          worktree:
+            branch: feature/inner
+            name: inner
+            nodes:
+              - id: body
+                bash: exit 1
+`;
+
+      const outcome = await runWorkflow(yaml, repo);
+
+      expect(outcome.result.success).toBe(false);
+      expect(outcome.preserved.map((event) => `${event.nodeId}:${event.reason}`)).toEqual([
+        'child:failure',
+        'parent:failure',
+      ]);
+      expect(await isLocked(repo, join(worktreesDir(repo), 'outer'))).toBe(true);
+      expect(await isLocked(repo, join(worktreesDir(repo), 'inner'))).toBe(true);
+    });
+  });
 });
