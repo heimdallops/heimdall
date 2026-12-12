@@ -1,5 +1,5 @@
 import { evalCel } from '../cel.ts';
-import { topologicalSort, validateDependencyReferences } from '../dag-utils.ts';
+import { validateBody, validateBodyIds } from '../dag-utils.ts';
 import type { NodeResult } from '../emitter.ts';
 import { NodeError } from '../errors.ts';
 import { buildCheckpointContext, extendScope, selectDeclaredNeeds } from '../expression-context.ts';
@@ -63,26 +63,12 @@ export class LoopNode extends BaseNode<NodeRunCompleted | NodeRunExited | NodeRu
     this.outputs = data.outputs;
   }
 
-  // Validates the loop body in isolation: depends_on references and cycles are
-  // scoped to the body list, so a body node cannot reference a node outside the
-  // loop. Nested loops validate recursively.
   public override validate(): void {
-    validateDependencyReferences(this.bodyNodes);
-    topologicalSort(this.bodyNodes);
-
-    for (const node of this.bodyNodes) {
-      node.validate();
-    }
+    validateBody(this.bodyNodes);
   }
 
   public override validateIds(seen: Set<string>): Set<string> {
-    let claimed = super.validateIds(seen);
-
-    for (const node of this.bodyNodes) {
-      claimed = node.validateIds(claimed);
-    }
-
-    return claimed;
+    return validateBodyIds(super.validateIds(seen), this.bodyNodes);
   }
 
   public override async run(
