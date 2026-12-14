@@ -83,6 +83,11 @@ export interface WorktreeCleanupFailedEvent {
   error: unknown;
 }
 
+/** Emitted once per switch execution, before any body runs. `case` is `default` for the default entry. */
+export type SwitchRoutedEvent =
+  | { nodeId: string; nodeName: string; matched: true; case: string; index: number }
+  | { nodeId: string; nodeName: string; matched: false };
+
 export interface EngineEventMap {
   node_started: [NodeStartedEvent];
   node_completed: [NodeCompletedEvent];
@@ -95,6 +100,7 @@ export interface EngineEventMap {
   worktree_removed: [WorktreeRemovedEvent];
   worktree_preserved: [WorktreePreservedEvent];
   worktree_cleanup_failed: [WorktreeCleanupFailedEvent];
+  switch_routed: [SwitchRoutedEvent];
 }
 
 export interface EngineEmitter extends EventEmitter {

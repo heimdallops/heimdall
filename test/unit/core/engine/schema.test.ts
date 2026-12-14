@@ -7,6 +7,7 @@ import {
   InputDeclarationSchema,
   LoopNodeSchema,
   NodeSchema,
+  SwitchNodeSchema,
   WorkflowDefinitionSchema,
   WorktreeNodeSchema,
 } from '../../../../src/core/engine/schema.ts';
@@ -328,6 +329,188 @@ describe('retries on a node that runs other nodes', () => {
       {
         path: ['retries'],
         message: 'retries is not supported on a worktree node; set retries on the nodes inside it',
+      },
+    ]);
+  });
+});
+
+it('rejects retries on a switch node, pointing the author at the nodes inside it', () => {
+  const result = SwitchNodeSchema.safeParse({
+    id: 'sw',
+    retries: { max_attempts: 1 },
+    switch: { cases: [{ id: 'a', case: 'true', nodes: [{ id: 's', bash: 'true' }] }] },
+  });
+
+  expect(result.success).toBe(false);
+  expect(result.error?.issues).toMatchObject([
+    {
+      path: ['retries'],
+      message: 'retries is not supported on a switch node; set retries on the nodes inside it',
+    },
+  ]);
+});
+
+describe('SwitchNodeSchema', () => {
+  const body = [{ id: 's', bash: 'true' }];
+  const caseEntry = (id: string, extra: object = {}): object => ({
+    id,
+    case: 'true',
+    nodes: body,
+    ...extra,
+  });
+  const parse = (sw: object): ReturnType<typeof SwitchNodeSchema.safeParse> =>
+    SwitchNodeSchema.safeParse({ id: 'sw', switch: sw });
+
+  it('accepts cases followed by a default entry, with a node-level output contract', () => {
+    const result = parse({
+      cases: [
+        caseEntry('a', { outputs: { v: '"x"' } }),
+        { default: true, nodes: body, outputs: { v: '"y"' } },
+      ],
+      outputs: { v: '"z"' },
+    });
+
+    expect(result.success).toBe(true);
+  });
+
+  it('accepts a switch with only a default entry', () => {
+    expect(parse({ cases: [{ default: true, nodes: body }] }).success).toBe(true);
+  });
+
+  const bothMessage = 'a switch entry is either a case or a default, not both';
+  const defaultIdMessage = "the default entry takes no id; its identity is 'default'";
+  const entryPath = ['switch', 'cases', 0];
+  it.each([
+    [
+      'an empty cases list',
+      { cases: [] },
+      [{ message: 'Too small: expected array to have >=1 items' }],
+    ],
+    ['no cases key', {}, [{ message: 'Invalid input: expected array, received undefined' }]],
+    [
+      'an entry with an empty body',
+      { cases: [caseEntry('a', { nodes: [] })] },
+      [{ message: 'Too small: expected array to have >=1 items' }],
+    ],
+    [
+      'an entry with no body',
+      { cases: [{ id: 'a', case: 'true' }] },
+      [{ code: 'invalid_type', path: [...entryPath, 'nodes'] }],
+    ],
+    [
+      'a case entry with no id',
+      { cases: [{ case: 'true', nodes: body }] },
+      [{ code: 'invalid_type', path: [...entryPath, 'id'] }],
+    ],
+    [
+      'a case entry with no expression',
+      { cases: [{ id: 'a', nodes: body }] },
+      [{ code: 'invalid_type', path: [...entryPath, 'case'] }],
+    ],
+    [
+      'a case entry that is also a default',
+      { cases: [caseEntry('a', { default: true })] },
+      [
+        { path: [...entryPath, 'id'], message: defaultIdMessage },
+        { path: [...entryPath, 'case'], message: bothMessage },
+      ],
+    ],
+    [
+      'a default entry that has an expression',
+      { cases: [{ default: true, case: 'true', nodes: body }] },
+      [{ path: [...entryPath, 'case'], message: bothMessage }],
+    ],
+    [
+      'a default entry that has an id',
+      { cases: [{ default: true, id: 'x', nodes: body }] },
+      [{ path: [...entryPath, 'id'], message: defaultIdMessage }],
+    ],
+    [
+      'default set to false',
+      { cases: [{ default: false, nodes: body }] },
+      [
+        {
+          path: [...entryPath, 'default'],
+          message: 'default must be true; omit it on a case entry',
+        },
+      ],
+    ],
+    [
+      'a case id reserved for the default entry',
+      { cases: [caseEntry('default')] },
+      [{ message: "case id 'default' is reserved for the default entry" }],
+    ],
+    [
+      'a case id that is not a valid identifier',
+      { cases: [caseEntry('not valid!')] },
+      [{ message: 'Node id must match ^[A-Za-z_][A-Za-z0-9_]*$' }],
+    ],
+  ])('rejects %s with the expected issues', (_label, sw, expectedIssues) => {
+    const result = parse(sw);
+
+    expect(result.success).toBe(false);
+    expect(result.error?.issues).toMatchObject(expectedIssues);
+    expect(result.error?.issues).toHaveLength(expectedIssues.length);
+  });
+
+  it('rejects a default entry that is not last, pointing at the entry', () => {
+    const result = parse({ cases: [{ default: true, nodes: body }, caseEntry('a')] });
+
+    expect(result.error?.issues).toMatchObject([
+      {
+        path: ['switch', 'cases', 0, 'default'],
+        message: 'a switch allows one default entry, and it must be the last entry',
+      },
+    ]);
+  });
+
+  it('rejects duplicate case ids, pointing at the repeated entry', () => {
+    const result = parse({ cases: [caseEntry('a'), caseEntry('a')] });
+
+    expect(result.error?.issues).toMatchObject([
+      { path: ['switch', 'cases', 1, 'id'], message: "Duplicate case id: 'a'" },
+    ]);
+  });
+
+  it('rejects an arm output key that is not in the node-level contract', () => {
+    const result = parse({
+      cases: [caseEntry('a', { outputs: { extra: '"x"' } })],
+      outputs: { v: '"z"' },
+    });
+
+    expect(result.error?.issues).toMatchObject([
+      {
+        path: ['switch', 'cases', 0, 'outputs', 'extra'],
+        message: "output 'extra' is not declared in the switch's outputs",
+      },
+    ]);
+  });
+
+  const undeclaredOutput = {
+    path: ['switch', 'cases', 0, 'outputs', 'v'],
+    message: "output 'v' is not declared in the switch's outputs",
+  };
+  it.each([
+    ['the contract is absent', {}],
+    ['the contract is empty', { outputs: {} }],
+  ])('rejects arm outputs when %s', (_label, contract) => {
+    const result = parse({ cases: [caseEntry('a', { outputs: { v: '"x"' } })], ...contract });
+
+    expect(result.error?.issues).toMatchObject([undeclaredOutput]);
+  });
+
+  it('rejects two default entries, pointing at the first', () => {
+    const result = parse({
+      cases: [
+        { default: true, nodes: body },
+        { default: true, nodes: body },
+      ],
+    });
+
+    expect(result.error?.issues).toMatchObject([
+      {
+        path: ['switch', 'cases', 0, 'default'],
+        message: 'a switch allows one default entry, and it must be the last entry',
       },
     ]);
   });
