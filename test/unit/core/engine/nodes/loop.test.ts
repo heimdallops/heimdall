@@ -1486,8 +1486,12 @@ describe('LoopNode', () => {
       const result = await runLoop(loop);
 
       expect(result.status).toBe('failed');
-      expect((result as { status: 'failed'; error: unknown }).error).toMatchObject({
-        code: 'ENGINE_LOOP_BODY_FAILED',
+      const { error } = result as { status: 'failed'; error: unknown };
+      expect(error).toMatchObject({ code: 'ENGINE_LOOP_BODY_FAILED' });
+      expect((error as Error).cause).toMatchObject({
+        code: 'ENGINE_NODE_FAILED',
+        nodeId: 'step',
+        cause: { message: 'body exploded' },
       });
       // Only ran once before stopping on failure
       expect(failingBody.runCount).toBe(1);
