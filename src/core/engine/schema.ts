@@ -51,16 +51,35 @@ export type InputDeclaration = z.infer<typeof InputDeclarationSchema>;
 
 const idPattern = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
-// The CEL context sanitizer drops these keys, so an id spelling one of them is absent from every
-// id-keyed expression map.
-const blockedIds = new Set(['__proto__', 'constructor', 'prototype']);
+// The CEL context sanitizer drops these keys from every expression context.
+const blockedKeys = new Set(['__proto__', 'constructor', 'prototype']);
 
 const NodeIdSchema = z
   .string()
   .regex(idPattern, `Node id must match ${idPattern.source}`)
-  .refine((id) => !blockedIds.has(id), {
-    message: `Node id must not be one of: ${[...blockedIds].join(', ')}`,
+  .refine((id) => !blockedKeys.has(id), {
+    message: `Node id must not be one of: ${[...blockedKeys].join(', ')}`,
   });
+
+// Checked on the raw input because z.record skips a __proto__ key without validating it.
+const OutputsSchema = z
+  .unknown()
+  .superRefine((outputs, ctx) => {
+    if (typeof outputs !== 'object' || outputs === null) {
+      return;
+    }
+
+    for (const key of blockedKeys) {
+      if (Object.hasOwn(outputs, key)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: [key],
+          message: `Output key must not be one of: ${[...blockedKeys].join(', ')}`,
+        });
+      }
+    }
+  })
+  .pipe(z.record(z.string(), z.string()));
 
 const BaseNodeSchema = z.object({
   id: NodeIdSchema,
@@ -163,7 +182,7 @@ export const LoopNodeSchema = BaseNodeSchema.extend({
         .transform((value) => (value === '' ? undefined : value)),
       max_iterations: z.number().int().min(1).optional(),
       nodes: z.array(NodeSchema).min(1),
-      outputs: z.record(z.string(), z.string()).optional(),
+      outputs: OutputsSchema.optional(),
     })
     .refine(
       (data) =>
@@ -186,7 +205,7 @@ export const WorktreeNodeSchema = BaseNodeSchema.extend({
     force_cleanup: z.union([z.boolean(), z.string()]).optional(),
     cleanup_on_failure: z.union([z.boolean(), z.string()]).optional(),
     nodes: z.array(NodeSchema).min(1),
-    outputs: z.record(z.string(), z.string()).optional(),
+    outputs: OutputsSchema.optional(),
   }),
 });
 
@@ -197,7 +216,7 @@ const SwitchCaseEntrySchema = z.object({
   case: z.string(),
   default: z.undefined().optional(),
   nodes: z.array(NodeSchema).min(1),
-  outputs: z.record(z.string(), z.string()).optional(),
+  outputs: OutputsSchema.optional(),
 });
 
 const SwitchDefaultEntrySchema = z.object({
@@ -205,7 +224,7 @@ const SwitchDefaultEntrySchema = z.object({
   case: z.never({ error: 'a switch entry is either a case or a default, not both' }).optional(),
   default: z.literal(true),
   nodes: z.array(NodeSchema).min(1),
-  outputs: z.record(z.string(), z.string()).optional(),
+  outputs: OutputsSchema.optional(),
 });
 
 export const SwitchNodeSchema = BaseNodeSchema.extend({
@@ -249,7 +268,7 @@ export const SwitchNodeSchema = BaseNodeSchema.extend({
             caseIds.add(entry.id);
           });
         }),
-      outputs: z.record(z.string(), z.string()).optional(),
+      outputs: OutputsSchema.optional(),
     })
     .superRefine((data, ctx) => {
       const contract = new Set(Object.keys(data.outputs ?? {}));

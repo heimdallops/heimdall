@@ -80,6 +80,12 @@ allOf:
                     has completed, where `self.nodes` holds that body's results — see
                     `self_at_checkpoint` in `schemas/expression_context.yaml`. Guard a node that
                     may not have run with has(). Not evaluated when the body fails.
+                  propertyNames:
+                    not:
+                      enum:
+                        - __proto__
+                        - constructor
+                        - prototype
                   additionalProperties:
                     type: string
                     examples:
@@ -119,6 +125,12 @@ allOf:
 
               Evaluated at entry, where `self.needs` and `scopes` are bound and `self.nodes` is
               not — see `self_at_entry` in `schemas/expression_context.yaml`.
+            propertyNames:
+              not:
+                enum:
+                  - __proto__
+                  - constructor
+                  - prototype
             additionalProperties:
               type: string
               examples:
