@@ -26,15 +26,20 @@ allOf:
               type: object
               properties:
                 id:
-                  $ref: 'node.yaml#/$defs/node_id'
+                  type: string
                   title: Identifier for this case
                   description: >-
                     Required on a case entry and not allowed on the default entry. Unique among
                     the cases of this switch, and reported as the switch's `case` result when
                     this entry runs. Not a node id: it cannot be listed in depends_on. `default`
                     is reserved for the default entry.
+                  pattern: '^[A-Za-z_][A-Za-z0-9_]*$'
                   not:
-                    const: default
+                    enum:
+                      - __proto__
+                      - constructor
+                      - prototype
+                      - default
                 case:
                   type: string
                   title: Condition selecting this entry
