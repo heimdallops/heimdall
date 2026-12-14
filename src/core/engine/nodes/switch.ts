@@ -106,6 +106,14 @@ export class SwitchNode extends BaseNode<NodeRunCompleted | NodeRunExited | Node
     options: NodeRunOptions
   ): Promise<NodeRunCompleted | NodeRunExited | NodeRunFailed> {
     const { ctx, platform, emitter, signal, runId, instancePath } = options;
+
+    if (signal.aborted) {
+      return {
+        status: 'failed',
+        error: this.error('Switch node cancelled', 'ENGINE_NODE_CANCELLED'),
+      };
+    }
+
     const dependencies = this.getDependencies();
     const entryCtx = buildEntryContext(ctx, dependencies);
 
