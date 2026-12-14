@@ -227,7 +227,9 @@ export const runScheduler = async (
 
           cancelInFlight();
 
-          emitter.emit('workflow_exited', { reason: result.reason, failure: result.failure });
+          if (scopePath.length === 0) {
+            emitter.emit('workflow_exited', { reason: result.reason, failure: result.failure });
+          }
 
           return;
 

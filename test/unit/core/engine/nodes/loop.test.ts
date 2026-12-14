@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { ZodError } from 'zod';
 
 import { validateNodeIds } from '../../../../../src/core/engine/dag-utils.ts';
-import type { NodeResult } from '../../../../../src/core/engine/emitter.ts';
+import type { NodeResult, WorkflowExitedEvent } from '../../../../../src/core/engine/emitter.ts';
 import { createEngineEmitter } from '../../../../../src/core/engine/emitter.ts';
 import { EngineConfigError } from '../../../../../src/core/engine/errors.ts';
 import type {
@@ -19,6 +19,7 @@ import type {
 import { BaseNode } from '../../../../../src/core/engine/nodes/base.ts';
 import { BreakNode } from '../../../../../src/core/engine/nodes/break.ts';
 import { LoopNode } from '../../../../../src/core/engine/nodes/loop.ts';
+import { runScheduler } from '../../../../../src/core/engine/scheduler.ts';
 
 const makeCtx = (overrides: Partial<ExecutionContext> = {}): ExecutionContext => ({
   inputs: {},
@@ -1539,6 +1540,27 @@ describe('LoopNode', () => {
       expect((result as { status: 'exited'; reason?: string; failure: boolean }).failure).toBe(
         false
       );
+    });
+
+    it('announces the exit once when the loop runs under a top-level scheduler', async () => {
+      const exitBody = new FactoryNode({ id: 'step' }, () => ({
+        status: 'exited',
+        reason: 'workflow done',
+        failure: false,
+      }));
+      const loop = makeLoopNode({ max_iterations: 5 }, [exitBody]);
+      const emitter = createEngineEmitter();
+      const exitEvents: WorkflowExitedEvent[] = [];
+      emitter.on('workflow_exited', (event) => exitEvents.push(event));
+
+      const result = await runScheduler([loop], makeCtx(), {
+        emitter,
+        runId: 'run-1',
+        scopePath: [],
+      });
+
+      expect(result.outcome).toBe('exited');
+      expect(exitEvents).toEqual([{ reason: 'workflow done', failure: false }]);
     });
   });
 
