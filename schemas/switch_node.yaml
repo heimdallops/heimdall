@@ -1,0 +1,124 @@
+$schema: 'https://json-schema.org/draft/2020-12/schema'
+description: Runs the body of the first case whose condition is true, or of the default entry when none is.
+allOf:
+  - $ref: node.yaml
+  - type: object
+    properties:
+      retries:
+        not: {}
+        description: >-
+          Not supported on a switch node. Set retries on the nodes inside it.
+      switch:
+        type: object
+        description: >-
+          Evaluate the cases from top to bottom and run the body of the first one that is true.
+          Later cases are not evaluated and there is no fallthrough. When no case is true and
+          there is no default entry, no body runs and the node still completes; it is not skipped.
+        properties:
+          cases:
+            type: array
+            title: Entries in evaluation order
+            description: >-
+              Each entry is either a case, with an `id` and a `case` condition, or the default,
+              with `default: true`. Case ids are unique within the switch. A switch has at most
+              one default entry, and it is the last entry.
+            items:
+              type: object
+              properties:
+                id:
+                  $ref: 'node.yaml#/$defs/node_id'
+                  title: Identifier for this case
+                  description: >-
+                    Required on a case entry and not allowed on the default entry. Unique among
+                    the cases of this switch, and reported as the switch's `case` result when
+                    this entry runs. Not a node id: it cannot be listed in depends_on. `default`
+                    is reserved for the default entry.
+                  not:
+                    const: default
+                case:
+                  type: string
+                  title: Condition selecting this entry
+                  description: |-
+                    Required on a case entry and not allowed on the default entry. CEL expression
+                    that must evaluate to a boolean; any other type fails the node. Do not wrap
+                    in ${{ }}.
+
+                    Evaluated at entry, where `self.needs` and `scopes` are bound — see
+                    `schemas/expression_context.yaml`.
+                default:
+                  const: true
+                  title: Marks the entry run when no case evaluates to true
+                  description: >-
+                    Not allowed on a case entry. The default entry is reported as `default` in
+                    the switch's `case` result.
+                nodes:
+                  type: array
+                  title: Nodes run when this entry is selected
+                  description: >-
+                    A body node reads this switch as `scopes.<switch_id>`, which carries the
+                    switch's own `needs` — see `scope_entry` in
+                    `schemas/expression_context.yaml`. Node ids are unique across the whole
+                    workflow, the bodies of every entry included. The switch is the scoped node a
+                    break_node directly in this list ends: when one runs, the rest of the body is
+                    stopped and the switch node still completes.
+                  items:
+                    $ref: node_union.yaml
+                  minItems: 1
+                outputs:
+                  type: object
+                  title: Values this entry sets in place of the switch's output defaults
+                  description: |-
+                    Every key must be declared in the switch's own outputs. A key left out keeps
+                    its default.
+
+                    Values are CEL expressions evaluated at a checkpoint once this entry's body
+                    has completed, where `self.nodes` holds that body's results — see
+                    `self_at_checkpoint` in `schemas/expression_context.yaml`. Guard a node that
+                    may not have run with has(). Not evaluated when the body fails.
+                  additionalProperties:
+                    type: string
+                    examples:
+                      - "has(self.nodes.test) ? self.nodes.test.output : 'skipped'"
+              required:
+                - nodes
+              oneOf:
+                - title: A case entry
+                  required:
+                    - id
+                    - case
+                  properties:
+                    default:
+                      not: {}
+                - title: The default entry
+                  required:
+                    - default
+                  properties:
+                    id:
+                      not: {}
+                    case:
+                      not: {}
+            minItems: 1
+            contains:
+              required:
+                - default
+            minContains: 0
+            maxContains: 1
+          outputs:
+            type: object
+            title: Values exposed to downstream nodes, whichever entry ran or none
+            description: |-
+              Each key becomes a field read downstream as `self.needs.<switch_id>.output.<key>`.
+              Each value is that key's default: a CEL expression used when no entry ran, or when
+              the entry that ran does not override the key. An overridden key's default is not
+              evaluated.
+
+              Evaluated at entry, where `self.needs` and `scopes` are bound and `self.nodes` is
+              not — see `self_at_entry` in `schemas/expression_context.yaml`.
+            additionalProperties:
+              type: string
+              examples:
+                - '"none"'
+        required:
+          - cases
+    required:
+      - switch
