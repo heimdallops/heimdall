@@ -648,6 +648,97 @@ describe('LoopNodeSchema', () => {
   });
 });
 
+describe('outputs keys the expression sanitizer drops', () => {
+  const body = [{ id: 's', bash: 'true' }];
+  // JSON.parse yields an own __proto__ key, as the YAML loader does; an object literal would not.
+  const outputsWith = (key: string): Record<string, string> =>
+    JSON.parse(`{ "${key}": "\\"x\\"" }`) as Record<string, string>;
+
+  // Entry outputs must be declared in the switch's own outputs.
+  const contract = { result: '"x"' };
+  const blockedMessage = 'Output key must not be one of: __proto__, constructor, prototype';
+
+  interface Issue {
+    path: string;
+    message: string;
+  }
+  type Validate = (outputs: Record<string, string>) => { success: boolean; issues: Issue[] };
+
+  const toOutcome = (
+    result: { success: true } | { success: false; error: ZodError }
+  ): ReturnType<Validate> => ({
+    success: result.success,
+    issues: result.success
+      ? []
+      : result.error.issues.map((i) => ({ path: i.path.join('.'), message: i.message })),
+  });
+
+  const locations: [string, Validate, string][] = [
+    [
+      'a loop node',
+      (outputs): ReturnType<Validate> =>
+        toOutcome(
+          LoopNodeSchema.safeParse({ id: 'n', loop: { max_iterations: 1, nodes: body, outputs } })
+        ),
+      'loop.outputs',
+    ],
+    [
+      'a worktree node',
+      (outputs): ReturnType<Validate> =>
+        toOutcome(
+          WorktreeNodeSchema.safeParse({ id: 'n', worktree: { branch: 'b', nodes: body, outputs } })
+        ),
+      'worktree.outputs',
+    ],
+    [
+      'a switch node',
+      (outputs): ReturnType<Validate> =>
+        toOutcome(
+          SwitchNodeSchema.safeParse({
+            id: 'n',
+            switch: { cases: [{ default: true, nodes: body }], outputs },
+          })
+        ),
+      'switch.outputs',
+    ],
+    [
+      'a switch case entry',
+      (outputs): ReturnType<Validate> =>
+        toOutcome(
+          SwitchNodeSchema.safeParse({
+            id: 'n',
+            switch: { cases: [{ id: 'a', case: 'true', nodes: body, outputs }], outputs: contract },
+          })
+        ),
+      'switch.cases.0.outputs',
+    ],
+    [
+      'a switch default entry',
+      (outputs): ReturnType<Validate> =>
+        toOutcome(
+          SwitchNodeSchema.safeParse({
+            id: 'n',
+            switch: { cases: [{ default: true, nodes: body, outputs }], outputs: contract },
+          })
+        ),
+      'switch.cases.0.outputs',
+    ],
+  ];
+
+  describe.each(['__proto__', 'constructor', 'prototype'])('key %s', (key) => {
+    it.each(locations)('is rejected in the outputs of %s', (_name, validate, path) => {
+      const outcome = validate(outputsWith(key));
+
+      expect(outcome.success).toBe(false);
+      expect(outcome.issues).toContainEqual({ path: `${path}.${key}`, message: blockedMessage });
+    });
+  });
+
+  it.each(locations)('accepts an ordinary output key in the outputs of %s', (_name, validate) => {
+    expect(validate(contract)).toEqual({ success: true, issues: [] });
+  });
+});
+
 describe('ApprovalNodeSchema', () => {
   it('rejects an approval node missing approval.message', () => {
     const result = ApprovalNodeSchema.safeParse({ id: 'a1', approval: { exit_on_no: true } });
