@@ -190,6 +190,84 @@ export const WorktreeNodeSchema = BaseNodeSchema.extend({
   }),
 });
 
+const SwitchCaseEntrySchema = z.object({
+  id: NodeIdSchema.refine((id) => id !== 'default', {
+    message: "case id 'default' is reserved for the default entry",
+  }),
+  case: z.string(),
+  default: z.undefined().optional(),
+  nodes: z.array(NodeSchema).min(1),
+  outputs: z.record(z.string(), z.string()).optional(),
+});
+
+const SwitchDefaultEntrySchema = z.object({
+  id: z.never({ error: "the default entry takes no id; its identity is 'default'" }).optional(),
+  case: z.never({ error: 'a switch entry is either a case or a default, not both' }).optional(),
+  default: z.literal(true),
+  nodes: z.array(NodeSchema).min(1),
+  outputs: z.record(z.string(), z.string()).optional(),
+});
+
+export const SwitchNodeSchema = BaseNodeSchema.extend({
+  retries: unsupportedRetries('switch'),
+  switch: z
+    .object({
+      cases: z
+        .array(
+          z.discriminatedUnion('default', [SwitchCaseEntrySchema, SwitchDefaultEntrySchema], {
+            error: (issue) =>
+              issue.code === 'invalid_union'
+                ? 'default must be true; omit it on a case entry'
+                : undefined,
+          })
+        )
+        .min(1)
+        .superRefine((cases, ctx) => {
+          const caseIds = new Set<string>();
+
+          cases.forEach((entry, index) => {
+            if (entry.default === true) {
+              if (index !== cases.length - 1) {
+                ctx.addIssue({
+                  code: 'custom',
+                  path: [index, 'default'],
+                  message: 'a switch allows one default entry, and it must be the last entry',
+                });
+              }
+
+              return;
+            }
+
+            if (caseIds.has(entry.id)) {
+              ctx.addIssue({
+                code: 'custom',
+                path: [index, 'id'],
+                message: `Duplicate case id: '${entry.id}'`,
+              });
+            }
+
+            caseIds.add(entry.id);
+          });
+        }),
+      outputs: z.record(z.string(), z.string()).optional(),
+    })
+    .superRefine((data, ctx) => {
+      const contract = new Set(Object.keys(data.outputs ?? {}));
+
+      data.cases.forEach((entry, index) => {
+        for (const key of Object.keys(entry.outputs ?? {})) {
+          if (!contract.has(key)) {
+            ctx.addIssue({
+              code: 'custom',
+              path: ['cases', index, 'outputs', key],
+              message: `output '${key}' is not declared in the switch's outputs`,
+            });
+          }
+        }
+      });
+    }),
+});
+
 export type BashNode = z.infer<typeof BashNodeSchema>;
 export type AgenticBaseNode = z.infer<typeof AgenticBaseNodeSchema>;
 export type AgentNode = z.infer<typeof AgentNodeSchema>;

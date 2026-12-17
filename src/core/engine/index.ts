@@ -9,6 +9,7 @@ export type {
   NodeResult,
   NodeSkippedEvent,
   NodeStartedEvent,
+  SwitchRoutedEvent,
   WorkflowCompletedEvent,
   WorkflowExitedEvent,
   WorktreeCleanupFailedEvent,
