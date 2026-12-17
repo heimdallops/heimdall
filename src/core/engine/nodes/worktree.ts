@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { basename, dirname, join, resolve } from 'node:path';
 
 import { evalCel, interpolate } from '../cel.ts';
-import { topologicalSort, validateDependencyReferences } from '../dag-utils.ts';
+import { validateBody, validateBodyIds } from '../dag-utils.ts';
 import { heimdallDataDir } from '../data-dir.ts';
 import type { EngineEmitter, NodeResult, WorktreePreservationReason } from '../emitter.ts';
 import { EngineError, NodeError } from '../errors.ts';
@@ -129,22 +129,11 @@ export class WorktreeNode extends BaseNode<NodeRunCompleted | NodeRunExited | No
   }
 
   public override validate(): void {
-    validateDependencyReferences(this.bodyNodes);
-    topologicalSort(this.bodyNodes);
-
-    for (const node of this.bodyNodes) {
-      node.validate();
-    }
+    validateBody(this.bodyNodes);
   }
 
   public override validateIds(seen: Set<string>): Set<string> {
-    let claimed = super.validateIds(seen);
-
-    for (const node of this.bodyNodes) {
-      claimed = node.validateIds(claimed);
-    }
-
-    return claimed;
+    return validateBodyIds(super.validateIds(seen), this.bodyNodes);
   }
 
   public override async run(
