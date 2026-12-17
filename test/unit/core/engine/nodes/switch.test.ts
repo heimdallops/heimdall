@@ -4,7 +4,11 @@ import '../../../../../src/core/engine/nodes/break.ts';
 import { describe, expect, it } from 'vitest';
 
 import { validateNodeIds } from '../../../../../src/core/engine/dag-utils.ts';
-import type { NodeResult, SwitchRoutedEvent } from '../../../../../src/core/engine/emitter.ts';
+import type {
+  NodeResult,
+  SwitchRoutedEvent,
+  WorkflowExitedEvent,
+} from '../../../../../src/core/engine/emitter.ts';
 import { createEngineEmitter } from '../../../../../src/core/engine/emitter.ts';
 import { EngineError } from '../../../../../src/core/engine/errors.ts';
 import type {
@@ -16,6 +20,7 @@ import type {
 import { BaseNode } from '../../../../../src/core/engine/nodes/base.ts';
 import { BreakNode } from '../../../../../src/core/engine/nodes/break.ts';
 import { SwitchNode } from '../../../../../src/core/engine/nodes/switch.ts';
+import { runScheduler } from '../../../../../src/core/engine/scheduler.ts';
 
 const makeCtx = (overrides: Partial<ExecutionContext> = {}): ExecutionContext => ({
   inputs: {},
@@ -721,6 +726,34 @@ describe('SwitchNode', () => {
         });
       }
     );
+
+    it('announces the exit once when the switch runs under a top-level scheduler', async () => {
+      const node = makeSwitch([
+        {
+          id: 'a',
+          condition: 'true',
+          bodyNodes: [
+            new StubNode({ id: 'quit' }, () => ({
+              status: 'exited',
+              reason: 'enough',
+              failure: false,
+            })),
+          ],
+        },
+      ]);
+      const emitter = createEngineEmitter();
+      const exitEvents: WorkflowExitedEvent[] = [];
+      emitter.on('workflow_exited', (event) => exitEvents.push(event));
+
+      const result = await runScheduler([node], makeCtx(), {
+        emitter,
+        runId: 'run-1',
+        scopePath: [],
+      });
+
+      expect(result.outcome).toBe('exited');
+      expect(exitEvents).toEqual([{ reason: 'enough', failure: false }]);
+    });
 
     it('fails naming the case when a body node fails, without resolving outputs', async () => {
       const node = makeSwitch(
