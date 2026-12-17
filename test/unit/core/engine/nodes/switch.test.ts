@@ -768,6 +768,25 @@ describe('SwitchNode', () => {
       expect(failure.code).toBe('ENGINE_NODE_CANCELLED');
       expect(failure.message).toContain('Switch node cancelled');
     });
+
+    it('reports cancellation without evaluating a case, routing, or running a body when the signal is already aborted', async () => {
+      const emitter = createEngineEmitter();
+      const routed: SwitchRoutedEvent[] = [];
+      emitter.on('switch_routed', (event) => routed.push(event));
+      const body = new StubNode({ id: 'x' });
+      // Evaluating this would raise: the reference cannot resolve.
+      const node = makeSwitch([
+        { id: 'a', condition: 'self.needs.missing.output.x == 1', bodyNodes: [body] },
+      ]);
+
+      const outcome = await runSwitch(node, { emitter, signal: AbortSignal.abort() });
+
+      const failure = failureOf(outcome);
+      expect(failure.code).toBe('ENGINE_NODE_CANCELLED');
+      expect(failure.message).toContain('Switch node cancelled');
+      expect(body.runs).toHaveLength(0);
+      expect(routed).toHaveLength(0);
+    });
   });
 
   describe('routing event', () => {
