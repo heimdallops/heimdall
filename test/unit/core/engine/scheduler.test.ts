@@ -887,6 +887,71 @@ describe('runScheduler', () => {
     });
   });
 
+  describe('failure on the result', () => {
+    it('carries the same error emitted in node_failed, with the raw error as its cause', async () => {
+      const boom = new Error('boom');
+      const node = new StubNode({ id: 'failer' }, { status: 'failed', error: boom });
+      const failed: NodeFailedEvent[] = collectEvents(emitter, 'node_failed');
+
+      const result = await runScheduler([node], makeCtx(), options);
+
+      expect(result.failure).toBe(failed[0]!.error);
+      expect(result.failure).toMatchObject({ code: 'ENGINE_NODE_FAILED', nodeId: 'failer' });
+      expect(result.failure?.cause).toBe(boom);
+    });
+
+    it('carries the first failure to settle when two nodes fail', async () => {
+      const nodeA = new DeferredNode({ id: 'nodeA' });
+      const nodeB = new DeferredNode({ id: 'nodeB' });
+      const firstError = new Error('B failed first');
+
+      const schedulerDone = runScheduler([nodeA, nodeB], makeCtx(), options);
+      await Promise.all([nodeA.started, nodeB.started]);
+
+      const nodeBFailed = waitForEvent(emitter, 'node_failed', (e) => e.nodeId === 'nodeB');
+      nodeB.resolve({ status: 'failed', error: firstError });
+      await nodeBFailed;
+      nodeA.resolve({ status: 'failed', error: new Error('A failed second') });
+
+      const result = await schedulerDone;
+
+      expect(result.failure).toMatchObject({ code: 'ENGINE_NODE_FAILED', nodeId: 'nodeB' });
+      expect(result.failure?.cause).toBe(firstError);
+    });
+
+    it('carries an if-evaluation failure', async () => {
+      const node = new StubNode({ id: 'bad_if', if: '42' });
+
+      const result = await runScheduler([node], makeCtx(), options);
+
+      expect(result.failure).toMatchObject({ code: 'ENGINE_NODE_IF_ERROR', nodeId: 'bad_if' });
+    });
+
+    it('carries the failure when a sibling then exits the run', async () => {
+      const failer = new DeferredNode({ id: 'failer' });
+      const exiter = new DeferredNode({ id: 'exiter' });
+      const schedulerDone = runScheduler([failer, exiter], makeCtx(), options);
+      await Promise.all([failer.started, exiter.started]);
+
+      const failerFailed = waitForEvent(emitter, 'node_failed', (e) => e.nodeId === 'failer');
+      failer.resolve({ status: 'failed', error: new Error('boom') });
+      await failerFailed;
+      exiter.resolve({ status: 'exited', failure: false });
+
+      const result = await schedulerDone;
+
+      expect(result.outcome).toBe('exited');
+      expect(result.failure).toMatchObject({ code: 'ENGINE_NODE_FAILED', nodeId: 'failer' });
+    });
+
+    it('carries no failure when every node succeeds', async () => {
+      const result = await runScheduler([new StubNode({ id: 'ok' })], makeCtx(), options);
+
+      expect(result.success).toBe(true);
+      expect(result.failure).toBeUndefined();
+    });
+  });
+
   describe('retry behavior (runWithRetry)', () => {
     it('returns success when a node fails on the first attempt but succeeds on the second', async () => {
       vi.useFakeTimers();
