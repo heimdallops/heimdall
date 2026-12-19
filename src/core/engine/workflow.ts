@@ -6,6 +6,7 @@ import './nodes/approval.ts';
 import './nodes/bash.ts';
 import './nodes/exit.ts';
 import './nodes/loop.ts';
+import './nodes/switch.ts';
 import './nodes/worktree.ts';
 
 import { randomUUID } from 'node:crypto';
