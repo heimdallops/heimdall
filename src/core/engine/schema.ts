@@ -2,7 +2,7 @@ import { z } from 'zod';
 
 import { platformSchema } from '../platform/index.ts';
 
-export const RetryPolicySchema = z.object({
+export const RetryPolicySchema = z.strictObject({
   max_attempts: z.number().min(0).optional(),
   initial_delay_ms: z.number().min(0).optional(),
   max_delay_ms: z.number().min(0).optional(),
@@ -11,7 +11,7 @@ export const RetryPolicySchema = z.object({
 export type RetryPolicy = z.infer<typeof RetryPolicySchema>;
 
 export const InputDeclarationSchema = z
-  .object({
+  .strictObject({
     type: z.enum(['string', 'number', 'integer', 'boolean']),
     description: z.string().optional(),
     default: z.union([z.string(), z.number(), z.boolean()]).optional(),
@@ -51,18 +51,37 @@ export type InputDeclaration = z.infer<typeof InputDeclarationSchema>;
 
 const idPattern = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
-// The CEL context sanitizer drops these keys, so an id spelling one of them is absent from every
-// id-keyed expression map.
-const blockedIds = new Set(['__proto__', 'constructor', 'prototype']);
+// The CEL context sanitizer drops these keys from every expression context.
+const blockedKeys = new Set(['__proto__', 'constructor', 'prototype']);
 
 const NodeIdSchema = z
   .string()
   .regex(idPattern, `Node id must match ${idPattern.source}`)
-  .refine((id) => !blockedIds.has(id), {
-    message: `Node id must not be one of: ${[...blockedIds].join(', ')}`,
+  .refine((id) => !blockedKeys.has(id), {
+    message: `Node id must not be one of: ${[...blockedKeys].join(', ')}`,
   });
 
-const BaseNodeSchema = z.object({
+// Checked on the raw input because z.record skips a __proto__ key without validating it.
+const OutputsSchema = z
+  .unknown()
+  .superRefine((outputs, ctx) => {
+    if (typeof outputs !== 'object' || outputs === null) {
+      return;
+    }
+
+    for (const key of blockedKeys) {
+      if (Object.hasOwn(outputs, key)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: [key],
+          message: `Output key must not be one of: ${[...blockedKeys].join(', ')}`,
+        });
+      }
+    }
+  })
+  .pipe(z.record(z.string(), z.string()));
+
+const BaseNodeSchema = z.strictObject({
   id: NodeIdSchema,
   name: z.string().optional(),
   depends_on: z.array(NodeIdSchema).optional(),
@@ -98,7 +117,7 @@ export const PromptFileNodeSchema = AgenticBaseNodeSchema.extend({
 });
 
 export const ApprovalNodeSchema = BaseNodeSchema.extend({
-  approval: z.object({
+  approval: z.strictObject({
     message: z.string(),
     exit_on_no: z.boolean().default(false),
     enable_feedback: z.boolean().default(false),
@@ -106,7 +125,7 @@ export const ApprovalNodeSchema = BaseNodeSchema.extend({
 });
 
 export const ExitNodeSchema = BaseNodeSchema.extend({
-  exit: z.object({
+  exit: z.strictObject({
     reason: z.string().optional(),
     failure: z.boolean().optional(),
   }),
@@ -150,7 +169,7 @@ const unsupportedRetries = (nodeType: string): z.ZodOptional<z.ZodNever> =>
 export const LoopNodeSchema = BaseNodeSchema.extend({
   retries: unsupportedRetries('loop'),
   loop: z
-    .object({
+    .strictObject({
       // An empty expression is normalized to unset so it cannot satisfy the bound refine below
       // and produce a loop that LoopNode then runs unconditionally.
       until: z
@@ -163,7 +182,7 @@ export const LoopNodeSchema = BaseNodeSchema.extend({
         .transform((value) => (value === '' ? undefined : value)),
       max_iterations: z.number().int().min(1).optional(),
       nodes: z.array(NodeSchema).min(1),
-      outputs: z.record(z.string(), z.string()).optional(),
+      outputs: OutputsSchema.optional(),
     })
     .refine(
       (data) =>
@@ -177,7 +196,7 @@ export const LoopNodeSchema = BaseNodeSchema.extend({
 
 export const WorktreeNodeSchema = BaseNodeSchema.extend({
   retries: unsupportedRetries('worktree'),
-  worktree: z.object({
+  worktree: z.strictObject({
     branch: z.string(),
     base_ref: z.string().optional(),
     name: z.string().optional(),
@@ -186,32 +205,32 @@ export const WorktreeNodeSchema = BaseNodeSchema.extend({
     force_cleanup: z.union([z.boolean(), z.string()]).optional(),
     cleanup_on_failure: z.union([z.boolean(), z.string()]).optional(),
     nodes: z.array(NodeSchema).min(1),
-    outputs: z.record(z.string(), z.string()).optional(),
+    outputs: OutputsSchema.optional(),
   }),
 });
 
-const SwitchCaseEntrySchema = z.object({
+const SwitchCaseEntrySchema = z.strictObject({
   id: NodeIdSchema.refine((id) => id !== 'default', {
     message: "case id 'default' is reserved for the default entry",
   }),
   case: z.string(),
   default: z.undefined().optional(),
   nodes: z.array(NodeSchema).min(1),
-  outputs: z.record(z.string(), z.string()).optional(),
+  outputs: OutputsSchema.optional(),
 });
 
-const SwitchDefaultEntrySchema = z.object({
+const SwitchDefaultEntrySchema = z.strictObject({
   id: z.never({ error: "the default entry takes no id; its identity is 'default'" }).optional(),
   case: z.never({ error: 'a switch entry is either a case or a default, not both' }).optional(),
   default: z.literal(true),
   nodes: z.array(NodeSchema).min(1),
-  outputs: z.record(z.string(), z.string()).optional(),
+  outputs: OutputsSchema.optional(),
 });
 
 export const SwitchNodeSchema = BaseNodeSchema.extend({
   retries: unsupportedRetries('switch'),
   switch: z
-    .object({
+    .strictObject({
       cases: z
         .array(
           z.discriminatedUnion('default', [SwitchCaseEntrySchema, SwitchDefaultEntrySchema], {
@@ -249,7 +268,7 @@ export const SwitchNodeSchema = BaseNodeSchema.extend({
             caseIds.add(entry.id);
           });
         }),
-      outputs: z.record(z.string(), z.string()).optional(),
+      outputs: OutputsSchema.optional(),
     })
     .superRefine((data, ctx) => {
       const contract = new Set(Object.keys(data.outputs ?? {}));
@@ -277,7 +296,7 @@ export type ApprovalNode = z.infer<typeof ApprovalNodeSchema>;
 export type ExitNode = z.infer<typeof ExitNodeSchema>;
 export type BreakNode = z.infer<typeof BreakNodeSchema>;
 
-export const WorkflowDefinitionSchema = z.object({
+export const WorkflowDefinitionSchema = z.strictObject({
   name: z.string().min(1),
   version: z.string().optional(),
   description: z.string().optional(),

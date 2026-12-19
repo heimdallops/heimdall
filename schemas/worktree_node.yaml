@@ -88,6 +88,12 @@ allOf:
               Values are CEL expressions evaluated at a checkpoint once the body has completed —
               see `schemas/expression_context.yaml` and `worktree_self_at_checkpoint` below. Not
               evaluated when the body fails.
+            propertyNames:
+              not:
+                enum:
+                  - __proto__
+                  - constructor
+                  - prototype
             additionalProperties:
               type: string
               description: A CEL expression. Guard a node that may not have run with has().
@@ -96,8 +102,10 @@ allOf:
         required:
           - branch
           - nodes
+        additionalProperties: false
     required:
       - worktree
+unevaluatedProperties: false
 $defs:
   worktree_attributes:
     type: object

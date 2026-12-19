@@ -1,5 +1,6 @@
 import '../../../../src/core/engine/nodes/approval.ts';
 import '../../../../src/core/engine/nodes/bash.ts';
+import '../../../../src/core/engine/nodes/loop.ts';
 
 import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -181,6 +182,25 @@ nodes:
         const msg = (err as EngineValidationError).message.toLowerCase();
         expect(msg).toContain('unrecognized');
         expect(msg).toContain('step1');
+      });
+    });
+
+    it('rejects a node inside a loop body carrying an unknown key, naming the node and the key', async () => {
+      const yaml = `
+name: typo
+nodes:
+  - id: repeat
+    loop:
+      max_iterations: 1
+      nodes:
+        - id: inner
+          bash: "true"
+          enviroment: {}
+`;
+
+      await expect(Workflow.from(yaml)).rejects.toMatchObject({
+        message: 'Node "inner" failed schema validation',
+        cause: { issues: [{ code: 'unrecognized_keys', keys: ['enviroment'] }] },
       });
     });
 
