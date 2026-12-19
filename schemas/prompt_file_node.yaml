@@ -18,3 +18,4 @@ allOf:
           (XDG_CONFIG_HOME, or ~/.config).
     required:
       - prompt_file
+unevaluatedProperties: false
