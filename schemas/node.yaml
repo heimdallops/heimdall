@@ -45,6 +45,7 @@ properties:
         type: integer
         description: Maximum delay in milliseconds between retry attempts.
         minimum: 0
+    additionalProperties: false
 required:
   - id
 $defs:

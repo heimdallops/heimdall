@@ -39,6 +39,7 @@ properties:
           description: Default value used when the input is not supplied. Must match the declared type.
       required:
         - type
+      additionalProperties: false
       allOf:
         - if:
             properties:
@@ -90,3 +91,4 @@ properties:
 required:
   - name
   - nodes
+additionalProperties: false

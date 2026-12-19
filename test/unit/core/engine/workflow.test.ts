@@ -1,5 +1,6 @@
 import '../../../../src/core/engine/nodes/approval.ts';
 import '../../../../src/core/engine/nodes/bash.ts';
+import '../../../../src/core/engine/nodes/loop.ts';
 
 import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -182,6 +183,28 @@ nodes:
         expect(msg).toContain('unrecognized');
         expect(msg).toContain('step1');
       });
+    });
+
+    it('rejects a node inside a loop body carrying an unknown key, naming the key', async () => {
+      const yaml = `
+name: typo
+nodes:
+  - id: repeat
+    loop:
+      max_iterations: 1
+      nodes:
+        - id: inner
+          bash: "true"
+          enviroment: {}
+`;
+
+      const err = await Workflow.from(yaml).catch((e: unknown) => e);
+
+      const issues = (err as { issues: { code: string; keys?: string[] }[] }).issues.filter(
+        (issue) => issue.code === 'unrecognized_keys'
+      );
+      expect(issues).toHaveLength(1);
+      expect(issues[0]!.keys).toEqual(['enviroment']);
     });
 
     describe('DAG structural errors', () => {
