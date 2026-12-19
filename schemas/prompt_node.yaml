@@ -11,3 +11,4 @@ allOf:
           using CEL expressions.
     required:
       - prompt
+unevaluatedProperties: false

@@ -92,6 +92,7 @@ allOf:
                       - "has(self.nodes.test) ? self.nodes.test.output : 'skipped'"
               required:
                 - nodes
+              additionalProperties: false
               oneOf:
                 - title: A case entry
                   required:
@@ -137,5 +138,7 @@ allOf:
                 - '"none"'
         required:
           - cases
+        additionalProperties: false
     required:
       - switch
+unevaluatedProperties: false

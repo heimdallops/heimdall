@@ -29,5 +29,7 @@ allOf:
             description: Enable a third option to gather user feedback.
         required:
           - message
+        additionalProperties: false
     required:
       - approval
+unevaluatedProperties: false

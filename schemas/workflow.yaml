@@ -39,6 +39,7 @@ properties:
           description: Default value used when the input is not supplied. Must match the declared type.
       required:
         - type
+      additionalProperties: false
       allOf:
         - if:
             properties:
@@ -79,7 +80,6 @@ properties:
       oneOf:
         - type: string
         - type: number
-        - type: integer
         - type: boolean
   nodes:
     type: array
@@ -90,3 +90,4 @@ properties:
 required:
   - name
   - nodes
+additionalProperties: false

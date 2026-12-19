@@ -102,8 +102,10 @@ allOf:
         required:
           - branch
           - nodes
+        additionalProperties: false
     required:
       - worktree
+unevaluatedProperties: false
 $defs:
   worktree_attributes:
     type: object
