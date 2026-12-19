@@ -1,5 +1,5 @@
 $schema: 'https://json-schema.org/draft/2020-12/schema'
-description: Union of all supported node types. Every entry in a workflow's nodes list, or the nodes list of a loop or a worktree, must match exactly one of these.
+description: Union of all supported node types. Every entry in a workflow's nodes list, or the nodes list of a loop, a worktree or a switch entry, must match exactly one of these.
 oneOf:
   - $ref: bash_node.yaml
   - $ref: agent_node.yaml
@@ -9,4 +9,5 @@ oneOf:
   - $ref: exit_node.yaml
   - $ref: loop_node.yaml
   - $ref: worktree_node.yaml
+  - $ref: switch_node.yaml
   - $ref: break_node.yaml
