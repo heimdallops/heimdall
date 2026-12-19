@@ -93,8 +93,10 @@ allOf:
           required:
             - until
             - while
+        additionalProperties: false
     required:
       - loop
+unevaluatedProperties: false
 $defs:
   loop_self_at_checkpoint:
     title: What self carries at this loop's while, until and outputs expressions

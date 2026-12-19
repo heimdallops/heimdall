@@ -2,7 +2,7 @@ import { z } from 'zod';
 
 import { platformSchema } from '../platform/index.ts';
 
-export const RetryPolicySchema = z.object({
+export const RetryPolicySchema = z.strictObject({
   max_attempts: z.number().min(0).optional(),
   initial_delay_ms: z.number().min(0).optional(),
   max_delay_ms: z.number().min(0).optional(),
@@ -11,7 +11,7 @@ export const RetryPolicySchema = z.object({
 export type RetryPolicy = z.infer<typeof RetryPolicySchema>;
 
 export const InputDeclarationSchema = z
-  .object({
+  .strictObject({
     type: z.enum(['string', 'number', 'integer', 'boolean']),
     description: z.string().optional(),
     default: z.union([z.string(), z.number(), z.boolean()]).optional(),
@@ -81,7 +81,7 @@ const OutputsSchema = z
   })
   .pipe(z.record(z.string(), z.string()));
 
-const BaseNodeSchema = z.object({
+const BaseNodeSchema = z.strictObject({
   id: NodeIdSchema,
   name: z.string().optional(),
   depends_on: z.array(NodeIdSchema).optional(),
@@ -117,7 +117,7 @@ export const PromptFileNodeSchema = AgenticBaseNodeSchema.extend({
 });
 
 export const ApprovalNodeSchema = BaseNodeSchema.extend({
-  approval: z.object({
+  approval: z.strictObject({
     message: z.string(),
     exit_on_no: z.boolean().default(false),
     enable_feedback: z.boolean().default(false),
@@ -125,7 +125,7 @@ export const ApprovalNodeSchema = BaseNodeSchema.extend({
 });
 
 export const ExitNodeSchema = BaseNodeSchema.extend({
-  exit: z.object({
+  exit: z.strictObject({
     reason: z.string().optional(),
     failure: z.boolean().optional(),
   }),
@@ -169,7 +169,7 @@ const unsupportedRetries = (nodeType: string): z.ZodOptional<z.ZodNever> =>
 export const LoopNodeSchema = BaseNodeSchema.extend({
   retries: unsupportedRetries('loop'),
   loop: z
-    .object({
+    .strictObject({
       // An empty expression is normalized to unset so it cannot satisfy the bound refine below
       // and produce a loop that LoopNode then runs unconditionally.
       until: z
@@ -196,7 +196,7 @@ export const LoopNodeSchema = BaseNodeSchema.extend({
 
 export const WorktreeNodeSchema = BaseNodeSchema.extend({
   retries: unsupportedRetries('worktree'),
-  worktree: z.object({
+  worktree: z.strictObject({
     branch: z.string(),
     base_ref: z.string().optional(),
     name: z.string().optional(),
@@ -209,7 +209,7 @@ export const WorktreeNodeSchema = BaseNodeSchema.extend({
   }),
 });
 
-const SwitchCaseEntrySchema = z.object({
+const SwitchCaseEntrySchema = z.strictObject({
   id: NodeIdSchema.refine((id) => id !== 'default', {
     message: "case id 'default' is reserved for the default entry",
   }),
@@ -219,7 +219,7 @@ const SwitchCaseEntrySchema = z.object({
   outputs: OutputsSchema.optional(),
 });
 
-const SwitchDefaultEntrySchema = z.object({
+const SwitchDefaultEntrySchema = z.strictObject({
   id: z.never({ error: "the default entry takes no id; its identity is 'default'" }).optional(),
   case: z.never({ error: 'a switch entry is either a case or a default, not both' }).optional(),
   default: z.literal(true),
@@ -230,7 +230,7 @@ const SwitchDefaultEntrySchema = z.object({
 export const SwitchNodeSchema = BaseNodeSchema.extend({
   retries: unsupportedRetries('switch'),
   switch: z
-    .object({
+    .strictObject({
       cases: z
         .array(
           z.discriminatedUnion('default', [SwitchCaseEntrySchema, SwitchDefaultEntrySchema], {
@@ -296,7 +296,7 @@ export type ApprovalNode = z.infer<typeof ApprovalNodeSchema>;
 export type ExitNode = z.infer<typeof ExitNodeSchema>;
 export type BreakNode = z.infer<typeof BreakNodeSchema>;
 
-export const WorkflowDefinitionSchema = z.object({
+export const WorkflowDefinitionSchema = z.strictObject({
   name: z.string().min(1),
   version: z.string().optional(),
   description: z.string().optional(),
