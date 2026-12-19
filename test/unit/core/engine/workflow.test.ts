@@ -185,7 +185,7 @@ nodes:
       });
     });
 
-    it('rejects a node inside a loop body carrying an unknown key, naming the key', async () => {
+    it('rejects a node inside a loop body carrying an unknown key, naming the node and the key', async () => {
       const yaml = `
 name: typo
 nodes:
@@ -198,13 +198,10 @@ nodes:
           enviroment: {}
 `;
 
-      const err = await Workflow.from(yaml).catch((e: unknown) => e);
-
-      const issues = (err as { issues: { code: string; keys?: string[] }[] }).issues.filter(
-        (issue) => issue.code === 'unrecognized_keys'
-      );
-      expect(issues).toHaveLength(1);
-      expect(issues[0]!.keys).toEqual(['enviroment']);
+      await expect(Workflow.from(yaml)).rejects.toMatchObject({
+        message: 'Node "inner" failed schema validation',
+        cause: { issues: [{ code: 'unrecognized_keys', keys: ['enviroment'] }] },
+      });
     });
 
     describe('DAG structural errors', () => {

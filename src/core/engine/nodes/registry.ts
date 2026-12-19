@@ -1,3 +1,5 @@
+import { ZodError } from 'zod';
+
 import { EngineValidationError } from '../errors.ts';
 import type { BaseNode, NodeRunResult } from './base.ts';
 
@@ -19,13 +21,22 @@ class NodeRegistry {
   }
 
   public parseNode(raw: Record<string, unknown>): BaseNode {
+    const id = typeof raw['id'] === 'string' ? `"${raw['id']}"` : '"(no id)"';
+
     for (const type of this.types) {
       if (type.matches(raw)) {
-        return type.parse(raw);
+        try {
+          return type.parse(raw);
+        } catch (err) {
+          if (err instanceof ZodError) {
+            throw new EngineValidationError(`Node ${id} failed schema validation`, { cause: err });
+          }
+
+          throw err;
+        }
       }
     }
 
-    const id = typeof raw['id'] === 'string' ? `"${raw['id']}"` : '"(no id)"';
     const keys = Object.keys(raw).sort().join(', ');
     throw new EngineValidationError(`Unrecognized node shape for node ${id} — keys: [${keys}]`);
   }
