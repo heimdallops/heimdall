@@ -80,7 +80,6 @@ properties:
       oneOf:
         - type: string
         - type: number
-        - type: integer
         - type: boolean
   nodes:
     type: array
