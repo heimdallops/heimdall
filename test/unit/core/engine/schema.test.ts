@@ -1,12 +1,15 @@
 import { describe, expect, it } from 'vitest';
+import type { ZodType } from 'zod';
 import { ZodError } from 'zod';
 
 import {
   ApprovalNodeSchema,
   BashNodeSchema,
+  ExitNodeSchema,
   InputDeclarationSchema,
   LoopNodeSchema,
   NodeSchema,
+  PromptNodeSchema,
   SwitchNodeSchema,
   WorkflowDefinitionSchema,
   WorktreeNodeSchema,
@@ -648,6 +651,97 @@ describe('LoopNodeSchema', () => {
   });
 });
 
+describe('outputs keys the expression sanitizer drops', () => {
+  const body = [{ id: 's', bash: 'true' }];
+  // JSON.parse yields an own __proto__ key, as the YAML loader does; an object literal would not.
+  const outputsWith = (key: string): Record<string, string> =>
+    JSON.parse(`{ "${key}": "\\"x\\"" }`) as Record<string, string>;
+
+  // Entry outputs must be declared in the switch's own outputs.
+  const contract = { result: '"x"' };
+  const blockedMessage = 'Output key must not be one of: __proto__, constructor, prototype';
+
+  interface Issue {
+    path: string;
+    message: string;
+  }
+  type Validate = (outputs: Record<string, string>) => { success: boolean; issues: Issue[] };
+
+  const toOutcome = (
+    result: { success: true } | { success: false; error: ZodError }
+  ): ReturnType<Validate> => ({
+    success: result.success,
+    issues: result.success
+      ? []
+      : result.error.issues.map((i) => ({ path: i.path.join('.'), message: i.message })),
+  });
+
+  const locations: [string, Validate, string][] = [
+    [
+      'a loop node',
+      (outputs): ReturnType<Validate> =>
+        toOutcome(
+          LoopNodeSchema.safeParse({ id: 'n', loop: { max_iterations: 1, nodes: body, outputs } })
+        ),
+      'loop.outputs',
+    ],
+    [
+      'a worktree node',
+      (outputs): ReturnType<Validate> =>
+        toOutcome(
+          WorktreeNodeSchema.safeParse({ id: 'n', worktree: { branch: 'b', nodes: body, outputs } })
+        ),
+      'worktree.outputs',
+    ],
+    [
+      'a switch node',
+      (outputs): ReturnType<Validate> =>
+        toOutcome(
+          SwitchNodeSchema.safeParse({
+            id: 'n',
+            switch: { cases: [{ default: true, nodes: body }], outputs },
+          })
+        ),
+      'switch.outputs',
+    ],
+    [
+      'a switch case entry',
+      (outputs): ReturnType<Validate> =>
+        toOutcome(
+          SwitchNodeSchema.safeParse({
+            id: 'n',
+            switch: { cases: [{ id: 'a', case: 'true', nodes: body, outputs }], outputs: contract },
+          })
+        ),
+      'switch.cases.0.outputs',
+    ],
+    [
+      'a switch default entry',
+      (outputs): ReturnType<Validate> =>
+        toOutcome(
+          SwitchNodeSchema.safeParse({
+            id: 'n',
+            switch: { cases: [{ default: true, nodes: body, outputs }], outputs: contract },
+          })
+        ),
+      'switch.cases.0.outputs',
+    ],
+  ];
+
+  describe.each(['__proto__', 'constructor', 'prototype'])('key %s', (key) => {
+    it.each(locations)('is rejected in the outputs of %s', (_name, validate, path) => {
+      const outcome = validate(outputsWith(key));
+
+      expect(outcome.success).toBe(false);
+      expect(outcome.issues).toContainEqual({ path: `${path}.${key}`, message: blockedMessage });
+    });
+  });
+
+  it.each(locations)('accepts an ordinary output key in the outputs of %s', (_name, validate) => {
+    expect(validate(contract)).toEqual({ success: true, issues: [] });
+  });
+});
+
 describe('ApprovalNodeSchema', () => {
   it('rejects an approval node missing approval.message', () => {
     const result = ApprovalNodeSchema.safeParse({ id: 'a1', approval: { exit_on_no: true } });
@@ -718,6 +812,166 @@ describe('InputDeclarationSchema', () => {
       const result = InputDeclarationSchema.safeParse({ type: 'boolean', default: 42 });
 
       expect(result.success).toBe(false);
+    });
+  });
+});
+
+describe('unknown keys', () => {
+  const body = [{ id: 's', bash: 'true' }];
+  const unrecognizedKey = (key: string, path: (string | number)[]): object => ({
+    code: 'unrecognized_keys',
+    keys: [key],
+    path,
+    message: `Unrecognized key: "${key}"`,
+  });
+
+  describe('are rejected, naming the key and its location', () => {
+    it.each<[string, ZodType, unknown, string, (string | number)[]]>([
+      [
+        'the workflow',
+        WorkflowDefinitionSchema,
+        { ...baseWorkflow, descripton: 'typo' },
+        'descripton',
+        [],
+      ],
+      ['a bash node', BashNodeSchema, { id: 'b', bash: 'true', enviroment: {} }, 'enviroment', []],
+      [
+        'an input declaration',
+        InputDeclarationSchema,
+        { type: 'string', required: true },
+        'required',
+        [],
+      ],
+      [
+        'a retries policy',
+        BashNodeSchema,
+        { id: 'b', bash: 'true', retries: { max_attempt: 3 } },
+        'max_attempt',
+        ['retries'],
+      ],
+      [
+        'an approval object',
+        ApprovalNodeSchema,
+        {
+          id: 'a',
+          approval: { message: 'ok?', exit_on_yes: true },
+        },
+        'exit_on_yes',
+        ['approval'],
+      ],
+      [
+        'an exit object',
+        ExitNodeSchema,
+        { id: 'e', exit: { reasons: 'because' } },
+        'reasons',
+        ['exit'],
+      ],
+      [
+        'a loop object',
+        LoopNodeSchema,
+        {
+          id: 'l',
+          loop: { max_iterations: 1, nodes: body, outptus: {} },
+        },
+        'outptus',
+        ['loop'],
+      ],
+      [
+        'a worktree object',
+        WorktreeNodeSchema,
+        {
+          id: 'w',
+          worktree: { branch: 'feature/x', nodes: body, cleanup_on_fail: true },
+        },
+        'cleanup_on_fail',
+        ['worktree'],
+      ],
+      [
+        'a switch object',
+        SwitchNodeSchema,
+        {
+          id: 'sw',
+          switch: { cases: [{ default: true, nodes: body }], fallthrough: true },
+        },
+        'fallthrough',
+        ['switch'],
+      ],
+      [
+        'a switch case entry',
+        SwitchNodeSchema,
+        {
+          id: 'sw',
+          switch: { cases: [{ id: 'a', case: 'true', nodes: body, fallthrough: true }] },
+        },
+        'fallthrough',
+        ['switch', 'cases', 0],
+      ],
+      [
+        'a switch default entry',
+        SwitchNodeSchema,
+        {
+          id: 'sw',
+          switch: { cases: [{ default: true, nodes: body, fallthrough: true }] },
+        },
+        'fallthrough',
+        ['switch', 'cases', 0],
+      ],
+    ])('on %s', (_label, schema, input, key, path) => {
+      const result = schema.safeParse(input);
+
+      expect(result.success).toBe(false);
+      expect(result.error?.issues).toMatchObject([unrecognizedKey(key, path)]);
+    });
+  });
+
+  describe('are still accepted where the shape is open', () => {
+    it('on the first-pass NodeSchema, preserving the key', () => {
+      const result = NodeSchema.safeParse({ id: 'n', anything: 1 });
+
+      expect(result.data).toEqual({ id: 'n', anything: 1 });
+    });
+
+    it.each<[string, ZodType, object, object]>([
+      [
+        'env',
+        BashNodeSchema,
+        { id: 'b', bash: 'true', env: { ANY_KEY: 'v' } },
+        { env: { ANY_KEY: 'v' } },
+      ],
+      [
+        'platform_options',
+        PromptNodeSchema,
+        { id: 'p', prompt: 'hi', platform_options: { anything: { nested: true } } },
+        { platform_options: { anything: { nested: true } } },
+      ],
+      [
+        'agentic output_format',
+        PromptNodeSchema,
+        { id: 'p', prompt: 'hi', output_format: { any_shape: 'object' } },
+        { output_format: { any_shape: 'object' } },
+      ],
+      [
+        'workflow vars',
+        WorkflowDefinitionSchema,
+        { ...baseWorkflow, vars: { any_var: 'x' } },
+        { vars: { any_var: 'x' } },
+      ],
+      [
+        'workflow inputs',
+        WorkflowDefinitionSchema,
+        { ...baseWorkflow, inputs: { any_input: { type: 'string' } } },
+        { inputs: { any_input: { type: 'string' } } },
+      ],
+      [
+        'a loop outputs map',
+        LoopNodeSchema,
+        { id: 'l', loop: { max_iterations: 1, nodes: body, outputs: { any_key: '"x"' } } },
+        { loop: { outputs: { any_key: '"x"' } } },
+      ],
+    ])('as arbitrary keys in %s', (_label, schema, input, expected) => {
+      const result = schema.safeParse(input);
+
+      expect(result.data).toMatchObject(expected);
     });
   });
 });

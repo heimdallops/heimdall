@@ -38,3 +38,4 @@ allOf:
             valid JSON.
     required:
       - bash
+unevaluatedProperties: false

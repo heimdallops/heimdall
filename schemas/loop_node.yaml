@@ -69,6 +69,12 @@ allOf:
 
               - `self.nodes` — the last iteration to finish: empty if the body never ran, and
                 after an early break only the nodes that completed before it fired.
+            propertyNames:
+              not:
+                enum:
+                  - __proto__
+                  - constructor
+                  - prototype
             additionalProperties:
               type: string
               description: A CEL expression. Guard a node that may not have run with has().
@@ -87,8 +93,10 @@ allOf:
           required:
             - until
             - while
+        additionalProperties: false
     required:
       - loop
+unevaluatedProperties: false
 $defs:
   loop_self_at_checkpoint:
     title: What self carries at this loop's while, until and outputs expressions

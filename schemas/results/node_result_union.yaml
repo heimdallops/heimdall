@@ -9,3 +9,4 @@ anyOf:
   - $ref: bash_node_result.yaml
   - $ref: loop_node_result.yaml
   - $ref: worktree_node_result.yaml
+  - $ref: switch_node_result.yaml

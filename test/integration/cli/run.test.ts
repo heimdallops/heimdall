@@ -324,6 +324,26 @@ describe('heimdall run — integration', () => {
 
       expect(result.exitCode).toBe(2);
     });
+
+    it('exits 2 naming the node and the key for an unknown key on a node', async () => {
+      const filePath = await writeWorkflow(
+        'typo.yaml',
+        `
+name: typo
+nodes:
+  - id: step1
+    bash: "true"
+    enviroment: {}
+`
+      );
+
+      const result = await execa('node', [cliPath, 'run', filePath], { reject: false });
+
+      expect(result.exitCode).toBe(2);
+      expect(result.stderr).toContain('WORKFLOW_INVALID');
+      expect(result.stderr).toContain('step1');
+      expect(result.stderr).toContain('enviroment');
+    });
   });
 
   describe('--input with = in the value', () => {
