@@ -140,6 +140,14 @@ export class WorktreeNode extends BaseNode<NodeRunCompleted | NodeRunExited | No
     options: NodeRunOptions
   ): Promise<NodeRunCompleted | NodeRunExited | NodeRunFailed> {
     const { ctx, platform, emitter, signal, runId, instancePath } = options;
+
+    if (signal.aborted) {
+      return {
+        status: 'failed',
+        error: this.error('Worktree node cancelled', 'ENGINE_NODE_CANCELLED'),
+      };
+    }
+
     const entryCtx = buildEntryContext(ctx, this.getDependencies());
 
     const branch = this.resolveBranch(entryCtx);

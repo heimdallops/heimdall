@@ -242,6 +242,40 @@ describe('WorktreeNode', () => {
     });
   });
 
+  describe('when the signal is already aborted', () => {
+    afterEach(() => {
+      vi.resetAllMocks();
+    });
+
+    it('reports cancellation without resolving fields, creating a worktree, running the body or emitting events', async () => {
+      const emitter = createEngineEmitter();
+      const events: string[] = [];
+      emitter.on('worktree_removed', () => events.push('removed'));
+      emitter.on('worktree_preserved', () => events.push('preserved'));
+      emitter.on('worktree_cleanup_failed', () => events.push('cleanup_failed'));
+
+      const outcome = await WorktreeNode.parse({
+        id: 'wt',
+        worktree: { branch: '${{ inputs.missing }}', dir: '/tmp/worktrees', nodes: body },
+      }).run({
+        ctx: makeCtx(),
+        emitter,
+        signal: AbortSignal.abort(),
+        runId: 'run-1',
+        instancePath: ['wt'],
+      });
+
+      expect(outcome).toMatchObject({ status: 'failed', error: { code: 'ENGINE_NODE_CANCELLED' } });
+      expect((outcome as { error: Error }).error.message).toContain('Worktree node cancelled');
+      expect(isGitRepository).not.toHaveBeenCalled();
+      expect(resolveRef).not.toHaveBeenCalled();
+      expect(createWorktree).not.toHaveBeenCalled();
+      expect(removeWorktree).not.toHaveBeenCalled();
+      expect(runScheduler).not.toHaveBeenCalled();
+      expect(events).toEqual([]);
+    });
+  });
+
   describe('when git fails during cleanup', () => {
     const worktreePath = '/tmp/worktrees/cleanup';
 
