@@ -247,7 +247,7 @@ describe('WorktreeNode', () => {
       vi.resetAllMocks();
     });
 
-    it('reports cancellation without creating a worktree, running the body or emitting events', async () => {
+    it('reports cancellation without resolving fields, creating a worktree, running the body or emitting events', async () => {
       const emitter = createEngineEmitter();
       const events: string[] = [];
       emitter.on('worktree_removed', () => events.push('removed'));
@@ -256,7 +256,7 @@ describe('WorktreeNode', () => {
 
       const outcome = await WorktreeNode.parse({
         id: 'wt',
-        worktree: { branch: 'feature/cancelled', dir: '/tmp/worktrees', nodes: body },
+        worktree: { branch: '${{ inputs.missing }}', dir: '/tmp/worktrees', nodes: body },
       }).run({
         ctx: makeCtx(),
         emitter,
