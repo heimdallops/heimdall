@@ -547,6 +547,24 @@ describe('runScheduler', () => {
       expect(exitEvents[0]!.failure).toBe(false);
     });
 
+    it('does not emit workflow_exited from a scoped scheduler, yet still reports the exit to its caller', async () => {
+      const node = new StubNode(
+        { id: 'exit_node' },
+        { status: 'exited', reason: 'inner exit', failure: false }
+      );
+      const exitEvents: WorkflowExitedEvent[] = collectEvents(emitter, 'workflow_exited');
+
+      const result = await runScheduler(
+        [node],
+        makeCtx(),
+        makeOptions({ emitter, scopePath: ['loop1[0]'] })
+      );
+
+      expect(exitEvents).toHaveLength(0);
+      expect(result.outcome).toBe('exited');
+      expect(result.exitReason).toBe('inner exit');
+    });
+
     it('resolves with outcome: exited, success: true, and exitReason when a node exits without failure', async () => {
       const node = new StubNode(
         { id: 'exit_node' },
