@@ -208,7 +208,7 @@ export class WorktreeNode extends BaseNode<NodeRunCompleted | NodeRunExited | No
         ? { status: 'exited', reason: body.exitReason, failure: true }
         : {
             status: 'failed',
-            error: this.error('Worktree body failed', 'ENGINE_WORKTREE_BODY_FAILED'),
+            error: this.error('Worktree body failed', 'ENGINE_WORKTREE_BODY_FAILED', body.failure),
           };
     }
 

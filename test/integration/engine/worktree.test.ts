@@ -1547,6 +1547,8 @@ nodes:
           expect(errorCodes(outcome.failed.get('wt'))).toEqual([
             'ENGINE_NODE_FAILED',
             'ENGINE_WORKTREE_BODY_FAILED',
+            'ENGINE_NODE_FAILED',
+            'ENGINE_BASH_NONZERO_EXIT',
           ]);
           expect(await isLocked(repo, cleanupPath(repo))).toBe(true);
           expect(worktreeEvents(outcome)).toEqual(['cleanup_failed']);
@@ -1576,6 +1578,8 @@ nodes:
         expect(errorCodes(outcome.failed.get('wt'))).toEqual([
           'ENGINE_NODE_FAILED',
           'ENGINE_WORKTREE_BODY_FAILED',
+          'ENGINE_NODE_FAILED',
+          'ENGINE_BASH_NONZERO_EXIT',
         ]);
         expect(await isLocked(repo, cleanupPath(repo))).toBe(true);
         expect(worktreeEvents(outcome)).toEqual(['cleanup_failed']);

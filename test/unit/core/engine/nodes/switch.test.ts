@@ -775,6 +775,11 @@ describe('SwitchNode', () => {
       const failure = failureOf(outcome);
       expect(failure.code).toBe('ENGINE_SWITCH_BODY_FAILED');
       expect(failure.message).toContain("Switch body of case 'a' failed");
+      expect((outcome as { error: Error }).error.cause).toMatchObject({
+        code: 'ENGINE_NODE_FAILED',
+        nodeId: 'bad',
+        cause: { message: 'boom' },
+      });
     });
 
     it('reports cancellation when the run is aborted while the body is in flight', async () => {
