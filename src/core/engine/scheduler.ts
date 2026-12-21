@@ -30,6 +30,8 @@ export interface SchedulerResult {
   outcome: 'completed' | 'exited' | 'broke';
   success: boolean;
   exitReason?: string | undefined;
+  // First node failure to settle; later sibling failures surface only through node_failed.
+  failure?: NodeError | undefined;
   // Accumulated results of completed nodes, keyed by node id.
   nodeResults: ReadonlyMap<string, NodeResult>;
 }
@@ -170,7 +172,7 @@ export const runScheduler = async (
     nodes.map((node) => [node.id, { node, status: 'pending' }])
   );
 
-  let hasFailure = false;
+  let failure: NodeError | undefined;
   let exitResult: { reason?: string | undefined; failure: boolean } | undefined;
   let broke = false;
   let pendingCount = nodes.length;
@@ -227,7 +229,9 @@ export const runScheduler = async (
 
           cancelInFlight();
 
-          emitter.emit('workflow_exited', { reason: result.reason, failure: result.failure });
+          if (scopePath.length === 0) {
+            emitter.emit('workflow_exited', { reason: result.reason, failure: result.failure });
+          }
 
           return;
 
@@ -252,17 +256,16 @@ export const runScheduler = async (
 
           return;
 
-        case 'failed':
-          entry.status = 'failed';
-          hasFailure = true;
-          emitter.emit('node_failed', {
-            nodeId: node.id,
-            nodeName: node.displayName(),
-            error: new NodeError('Node failed', 'ENGINE_NODE_FAILED', node.id, {
-              nodeName: node.name,
-              cause: result.error,
-            }),
+        case 'failed': {
+          const error = new NodeError('Node failed', 'ENGINE_NODE_FAILED', node.id, {
+            nodeName: node.name,
+            cause: result.error,
           });
+
+          entry.status = 'failed';
+          failure ??= error;
+          emitter.emit('node_failed', { nodeId: node.id, nodeName: node.displayName(), error });
+        }
       }
     });
 
@@ -274,7 +277,7 @@ export const runScheduler = async (
     // A skip can unblock dependents, so re-scan after any progress instead of recursing.
     let progressed: boolean;
     do {
-      if (exitResult || broke || hasFailure || externalSignal?.aborted) {
+      if (exitResult || broke || failure || externalSignal?.aborted) {
         return;
       }
 
@@ -282,7 +285,7 @@ export const runScheduler = async (
 
       for (const entry of state.values()) {
         // Re-check halt guards before each decision so a failure mid-scan stops peers too.
-        if (exitResult || broke || hasFailure || externalSignal?.aborted) {
+        if (exitResult || broke || failure || externalSignal?.aborted) {
           return;
         }
 
@@ -326,18 +329,20 @@ export const runScheduler = async (
           shouldRun = entry.node.evaluateIf(buildCtx());
         } catch (err) {
           // The original diagnostic (e.g. NodeError from evaluateIf) is preserved as cause.
+          const error = new NodeError(
+            'Failed to evaluate if expression',
+            'ENGINE_NODE_IF_ERROR',
+            entry.node.id,
+            { nodeName: entry.node.name, cause: err }
+          );
+
           entry.status = 'failed';
           pendingCount--;
-          hasFailure = true;
+          failure ??= error;
           emitter.emit('node_failed', {
             nodeId: entry.node.id,
             nodeName: entry.node.displayName(),
-            error: new NodeError(
-              'Failed to evaluate if expression',
-              'ENGINE_NODE_IF_ERROR',
-              entry.node.id,
-              { nodeName: entry.node.name, cause: err }
-            ),
+            error,
           });
 
           return;
@@ -369,7 +374,7 @@ export const runScheduler = async (
   ) {
     if (inFlightSet.size === 0) {
       // A failure halted dispatch, leaving pending nodes undispatched; anything else means the graph is deadlocked.
-      if (hasFailure) {
+      if (failure) {
         break;
       }
 
@@ -415,15 +420,16 @@ export const runScheduler = async (
   if (exitResult) {
     return {
       outcome: 'exited',
-      success: !exitResult.failure && !hasFailure,
+      success: !exitResult.failure && !failure,
       exitReason: exitResult.reason,
+      failure,
       nodeResults: new Map(needs),
     };
   }
 
   if (broke) {
-    return { outcome: 'broke', success: !hasFailure, nodeResults: new Map(needs) };
+    return { outcome: 'broke', success: !failure, failure, nodeResults: new Map(needs) };
   }
 
-  return { outcome: 'completed', success: !hasFailure, nodeResults: new Map(needs) };
+  return { outcome: 'completed', success: !failure, failure, nodeResults: new Map(needs) };
 };

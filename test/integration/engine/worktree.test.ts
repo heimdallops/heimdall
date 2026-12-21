@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { NodeResult } from '../../../src/core/engine/emitter.ts';
 import type {
+  WorkflowExitedEvent,
   WorktreeCleanupFailedEvent,
   WorktreePreservedEvent,
   WorktreeRemovedEvent,
@@ -88,6 +89,7 @@ interface RunOutcome {
   removed: WorktreeRemovedEvent[];
   preserved: WorktreePreservedEvent[];
   cleanupFailed: WorktreeCleanupFailedEvent[];
+  exited: WorkflowExitedEvent[];
 }
 
 const runWorkflow = async (
@@ -102,6 +104,7 @@ const runWorkflow = async (
   const removed: WorktreeRemovedEvent[] = [];
   const preserved: WorktreePreservedEvent[] = [];
   const cleanupFailed: WorktreeCleanupFailedEvent[] = [];
+  const exited: WorkflowExitedEvent[] = [];
 
   emitter.on('node_started', (event) => started.push(event.nodeId));
   emitter.on('node_completed', (event) => completed.set(event.nodeId, event.result));
@@ -109,11 +112,12 @@ const runWorkflow = async (
   emitter.on('worktree_removed', (event) => removed.push(event));
   emitter.on('worktree_preserved', (event) => preserved.push(event));
   emitter.on('worktree_cleanup_failed', (event) => cleanupFailed.push(event));
+  emitter.on('workflow_exited', (event) => exited.push(event));
 
   const workflow = await Workflow.from(yaml);
   const result = await workflow.run({ inputs: {}, cwd, emitter, ...options });
 
-  return { result, completed, failed, started, removed, preserved, cleanupFailed };
+  return { result, completed, failed, started, removed, preserved, cleanupFailed, exited };
 };
 
 /** Every engine error code along an error's cause chain, outermost first. */
@@ -859,6 +863,7 @@ nodes:
       expect(outcome.failed.size).toBe(0);
       expect(outcome.started).not.toContain('after');
       expect(await isLocked(repo, join(worktreesDir(repo), 'clean-exit'))).toBe(false);
+      expect(outcome.exited).toEqual([{ reason: 'nothing to do', failure: false }]);
     });
 
     it('ends the workflow as failed and keeps the worktree locked when the exit is a failure', async () => {
@@ -1542,6 +1547,8 @@ nodes:
           expect(errorCodes(outcome.failed.get('wt'))).toEqual([
             'ENGINE_NODE_FAILED',
             'ENGINE_WORKTREE_BODY_FAILED',
+            'ENGINE_NODE_FAILED',
+            'ENGINE_BASH_NONZERO_EXIT',
           ]);
           expect(await isLocked(repo, cleanupPath(repo))).toBe(true);
           expect(worktreeEvents(outcome)).toEqual(['cleanup_failed']);
@@ -1571,6 +1578,8 @@ nodes:
         expect(errorCodes(outcome.failed.get('wt'))).toEqual([
           'ENGINE_NODE_FAILED',
           'ENGINE_WORKTREE_BODY_FAILED',
+          'ENGINE_NODE_FAILED',
+          'ENGINE_BASH_NONZERO_EXIT',
         ]);
         expect(await isLocked(repo, cleanupPath(repo))).toBe(true);
         expect(worktreeEvents(outcome)).toEqual(['cleanup_failed']);

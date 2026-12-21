@@ -127,6 +127,7 @@ export class LoopNode extends BaseNode<NodeRunCompleted | NodeRunExited | NodeRu
           status: 'failed',
           error: new NodeError('Loop body failed', 'ENGINE_LOOP_BODY_FAILED', this.id, {
             nodeName: this.name,
+            cause: res.failure,
           }),
         };
       }

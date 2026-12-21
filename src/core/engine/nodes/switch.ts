@@ -159,7 +159,8 @@ export class SwitchNode extends BaseNode<NodeRunCompleted | NodeRunExited | Node
         status: 'failed',
         error: this.error(
           `Switch body of case '${selected.arm.id}' failed`,
-          'ENGINE_SWITCH_BODY_FAILED'
+          'ENGINE_SWITCH_BODY_FAILED',
+          body.failure
         ),
       };
     }

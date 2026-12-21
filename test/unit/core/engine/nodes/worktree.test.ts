@@ -7,7 +7,7 @@ import { ZodError } from 'zod';
 import { validateNodeIds } from '../../../../../src/core/engine/dag-utils.ts';
 import type { WorktreeCleanupFailedEvent } from '../../../../../src/core/engine/emitter.ts';
 import { createEngineEmitter } from '../../../../../src/core/engine/emitter.ts';
-import { EngineConfigError } from '../../../../../src/core/engine/errors.ts';
+import { EngineConfigError, NodeError } from '../../../../../src/core/engine/errors.ts';
 import {
   createWorktree,
   isGitRepository,
@@ -431,6 +431,23 @@ describe('WorktreeNode', () => {
           outcome: 'completed',
           success: false,
           nodeResults: new Map(),
+        });
+      });
+
+      it('carries the scheduler failure as the cause of the body failure', async () => {
+        const failure = new NodeError('Node failed', 'ENGINE_NODE_FAILED', 'inner');
+        vi.mocked(runScheduler).mockResolvedValue({
+          outcome: 'completed',
+          success: false,
+          failure,
+          nodeResults: new Map(),
+        });
+
+        const { outcome } = await runProvisioned();
+
+        expect(outcome).toMatchObject({
+          status: 'failed',
+          error: { code: 'ENGINE_WORKTREE_BODY_FAILED', cause: failure },
         });
       });
 
