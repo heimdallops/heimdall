@@ -286,6 +286,23 @@ nodes:
         expect((err as EngineConfigError).message).toContain("Node id 'each' is reserved");
       });
 
+      it.each(['try', 'catch', 'finally', 'error'])(
+        'throws EngineConfigError when a node uses %s as its id',
+        async (id) => {
+          const yaml = `
+name: try-reserved-id
+nodes:
+  - id: ${id}
+    bash: "true"
+`;
+
+          const err = await Workflow.from(yaml).catch((e: unknown) => e);
+
+          expect(err).toBeInstanceOf(EngineConfigError);
+          expect((err as EngineConfigError).message).toContain(`Node id '${id}' is reserved`);
+        }
+      );
+
       it('throws EngineConfigError when a loop node uses a reserved word as its own id', async () => {
         const yaml = `
 name: loop-reserved-id
