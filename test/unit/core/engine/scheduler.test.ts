@@ -103,6 +103,15 @@ class SequencedNode extends BaseNode {
   }
 }
 
+const stopOnAbort = (
+  node: DeferredNode,
+  stop: () => void = () => {
+    node.resolve({ status: 'completed', result: {} });
+  }
+): void => {
+  node.capturedSignal!.addEventListener('abort', stop, { once: true });
+};
+
 const makeCtx = (overrides: Partial<ExecutionContext> = {}): ExecutionContext => ({
   inputs: {},
   vars: {},
@@ -146,6 +155,15 @@ const waitForEvent = <K extends keyof EngineEventMap>(
     };
     emitter.on(event, handler);
   });
+
+const trackSettled = (promise: Promise<unknown>): (() => boolean) => {
+  let settled = false;
+  void promise.then(() => {
+    settled = true;
+  });
+
+  return () => settled;
+};
 
 describe('runScheduler', () => {
   let emitter: ReturnType<typeof createEngineEmitter>;
@@ -1029,15 +1047,12 @@ describe('runScheduler', () => {
     it('emits node_failed with a timeout error when a node exceeds its timeout', async () => {
       vi.useFakeTimers();
 
-      const node = new (class extends BaseNode {
-        public run(_options: NodeRunOptions): Promise<NodeRunResult> {
-          return new Promise<NodeRunResult>(() => undefined);
-        }
-      })({ id: 'slow_node', timeout: 5000 });
+      const node = new DeferredNode({ id: 'slow_node', timeout: 5000 });
 
       const failed: NodeFailedEvent[] = collectEvents(emitter, 'node_failed');
 
       const schedulerDone = runScheduler([node], makeCtx(), options);
+      stopOnAbort(node);
 
       await vi.advanceTimersByTimeAsync(6000);
 
@@ -1379,25 +1394,16 @@ describe('runScheduler', () => {
     it('aborts the signal passed to the timed-out node after the timeout fires', async () => {
       vi.useFakeTimers();
 
-      let capturedSignal: AbortSignal | undefined;
-
-      const node = new (class extends BaseNode {
-        public run(runOptions: NodeRunOptions): Promise<NodeRunResult> {
-          capturedSignal = runOptions.signal;
-
-          return new Promise<NodeRunResult>(() => undefined);
-        }
-      })({ id: 'hanging_node', timeout: 3000 });
+      const node = new DeferredNode({ id: 'hanging_node', timeout: 3000 });
 
       const schedulerDone = runScheduler([node], makeCtx(), options);
+      stopOnAbort(node);
 
-      await Promise.resolve();
-      expect(capturedSignal).toBeDefined();
-      expect(capturedSignal!.aborted).toBe(false);
+      expect(node.capturedSignal!.aborted).toBe(false);
 
       await vi.advanceTimersByTimeAsync(3001);
 
-      expect(capturedSignal!.aborted).toBe(true);
+      expect(node.capturedSignal!.aborted).toBe(true);
 
       const result = await schedulerDone;
       expect(result.success).toBe(false);
@@ -1406,17 +1412,14 @@ describe('runScheduler', () => {
     it('does not abort a sibling node signal when a peer node times out', async () => {
       vi.useFakeTimers();
 
-      const nodeA = new (class extends BaseNode {
-        public run(_options: NodeRunOptions): Promise<NodeRunResult> {
-          return new Promise<NodeRunResult>(() => undefined);
-        }
-      })({ id: 'nodeA', timeout: 2000 });
+      const nodeA = new DeferredNode({ id: 'nodeA', timeout: 2000 });
 
       const nodeB = new DeferredNode({ id: 'nodeB' });
 
       const schedulerDone = runScheduler([nodeA, nodeB], makeCtx(), options);
 
       await nodeB.started;
+      stopOnAbort(nodeA);
 
       expect(nodeB.capturedSignal).toBeDefined();
       expect(nodeB.capturedSignal!.aborted).toBe(false);
@@ -1436,10 +1439,14 @@ describe('runScheduler', () => {
 
       let attempt = 0;
       const node = new (class extends BaseNode {
-        public run(_options: NodeRunOptions): Promise<NodeRunResult> {
+        public run(runOptions: NodeRunOptions): Promise<NodeRunResult> {
           attempt += 1;
           if (attempt === 1) {
-            return new Promise<NodeRunResult>(() => undefined);
+            return new Promise<NodeRunResult>((resolve) => {
+              runOptions.signal.addEventListener('abort', () => {
+                resolve({ status: 'completed', result: {} });
+              });
+            });
           }
 
           return Promise.resolve({ status: 'completed', result: { retried: true } });
@@ -1465,6 +1472,346 @@ describe('runScheduler', () => {
       expect(completed).toHaveLength(1);
       expect(completed[0]!.nodeId).toBe('timeout_retry_node');
     });
+  });
+
+  describe('waiting for a timed-out run to stop', () => {
+    const GRACE_MS = 5 * 60 * 1000;
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+
+    it('reports the timeout when it fires and returns only after a node still running past the abort stops', async () => {
+      const node = new DeferredNode({ id: 'slow_stop_node', timeout: 1000 });
+      const failed: NodeFailedEvent[] = collectEvents(emitter, 'node_failed');
+
+      const schedulerDone = runScheduler([node], makeCtx(), options);
+      const hasReturned = trackSettled(schedulerDone);
+      await vi.advanceTimersByTimeAsync(1000);
+
+      expect(node.capturedSignal!.aborted).toBe(true);
+      expect(failed.map((e) => e.nodeId)).toEqual(['slow_stop_node']);
+
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(hasReturned()).toBe(false);
+
+      node.resolve({ status: 'completed', result: {} });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(hasReturned()).toBe(true);
+    });
+
+    it('leaves no grace timer pending once a timed-out run stops', async () => {
+      const node = new DeferredNode({ id: 'slow_stop_node', timeout: 1000 });
+
+      const schedulerDone = runScheduler([node], makeCtx(), options);
+      stopOnAbort(node);
+      await vi.advanceTimersByTimeAsync(1000);
+      await schedulerDone;
+
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it.each<[string, (node: DeferredNode) => void]>([
+      [
+        'completed',
+        (node): void => {
+          node.resolve({ status: 'completed', result: {} });
+        },
+      ],
+      [
+        'failed',
+        (node): void => {
+          node.resolve({ status: 'failed', error: new Error('own failure') });
+        },
+      ],
+      [
+        'exited',
+        (node): void => {
+          node.resolve({ status: 'exited', failure: false });
+        },
+      ],
+      [
+        'break',
+        (node): void => {
+          node.resolve({ status: 'break' });
+        },
+      ],
+      [
+        'a rejection',
+        (node): void => {
+          node.reject(new Error('aborted'));
+        },
+      ],
+    ])('reports a timeout failure when the run stops on abort with %s', async (_, stop) => {
+      const node = new DeferredNode({ id: 'late_node', timeout: 1000 });
+      const completed: NodeCompletedEvent[] = collectEvents(emitter, 'node_completed');
+      const exited: WorkflowExitedEvent[] = collectEvents(emitter, 'workflow_exited');
+
+      const schedulerDone = runScheduler([node], makeCtx(), options);
+      stopOnAbort(node, () => {
+        stop(node);
+      });
+      await vi.advanceTimersByTimeAsync(1000);
+      const result = await schedulerDone;
+
+      expect(result.outcome).toBe('completed');
+      expect(result.success).toBe(false);
+      expect(result.failure?.cause).toMatchObject({ code: 'ENGINE_NODE_TIMEOUT' });
+      expect(completed).toHaveLength(0);
+      expect(exited).toHaveLength(0);
+    });
+
+    it('returns exactly when the grace period after the timeout elapses if the node ignores the abort', async () => {
+      const node = new DeferredNode({ id: 'stuck_node', timeout: 1000 });
+
+      const schedulerDone = runScheduler([node], makeCtx(), options);
+      const hasReturned = trackSettled(schedulerDone);
+
+      await vi.advanceTimersByTimeAsync(1000 + GRACE_MS - 1);
+      expect(hasReturned()).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(hasReturned()).toBe(true);
+
+      const result = await schedulerDone;
+      expect(result.failure?.cause).toMatchObject({ code: 'ENGINE_NODE_TIMEOUT' });
+    });
+
+    it('still bounds the wait when the external signal aborted before the timeout fired', async () => {
+      const external = new AbortController();
+      const node = new DeferredNode({ id: 'stuck_node', timeout: 1000 });
+
+      const schedulerDone = runScheduler(
+        [node],
+        makeCtx(),
+        makeOptions({ emitter, signal: external.signal })
+      );
+      const hasReturned = trackSettled(schedulerDone);
+      external.abort();
+      await vi.advanceTimersByTimeAsync(1000 + GRACE_MS);
+
+      expect(hasReturned()).toBe(true);
+      const result = await schedulerDone;
+      expect(result.failure?.cause).toMatchObject({ code: 'ENGINE_NODE_TIMEOUT' });
+    });
+
+    it('does not surface a late rejection from an abandoned run as unhandled', async () => {
+      const node = new DeferredNode({ id: 'stuck_node', timeout: 1000 });
+      const onUnhandled = vi.fn();
+
+      const schedulerDone = runScheduler([node], makeCtx(), options);
+      await vi.advanceTimersByTimeAsync(1000 + GRACE_MS);
+      await schedulerDone;
+
+      process.on('unhandledRejection', onUnhandled);
+      try {
+        node.reject(new Error('late failure'));
+        vi.useRealTimers();
+        await new Promise((resolve) => setImmediate(resolve));
+      } finally {
+        process.off('unhandledRejection', onUnhandled);
+      }
+
+      expect(onUnhandled).not.toHaveBeenCalled();
+    });
+
+    interface Attempt {
+      resolve: (result: NodeRunResult) => void;
+      reject: (err: unknown) => void;
+    }
+
+    it.each<[string, (attempt: Attempt) => void]>([
+      [
+        'resolves',
+        ({ resolve }): void => {
+          resolve({ status: 'completed', result: {} });
+        },
+      ],
+      [
+        'rejects',
+        ({ reject }): void => {
+          reject(new Error('aborted'));
+        },
+      ],
+    ])('starts the next attempt only after the timed-out attempt %s', async (_, stop) => {
+      const attempts: Attempt[] = [];
+      const node = new (class extends BaseNode {
+        public run(_options: NodeRunOptions): Promise<NodeRunResult> {
+          return new Promise<NodeRunResult>((resolve, reject) => {
+            attempts.push({ resolve, reject });
+          });
+        }
+      })({
+        id: 'slow_stop_node',
+        timeout: 1000,
+        retries: { max_attempts: 1, initial_delay_ms: 200, max_delay_ms: 1000 },
+      });
+
+      const schedulerDone = runScheduler([node], makeCtx(), options);
+
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(attempts).toHaveLength(1);
+
+      stop(attempts[0]!);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(attempts).toHaveLength(2);
+
+      attempts[1]!.resolve({ status: 'completed', result: {} });
+      const result = await schedulerDone;
+      expect(result.success).toBe(true);
+    });
+
+    it('skips the remaining retries after abandoning a timed-out attempt', async () => {
+      const node = new DeferredNode({
+        id: 'stuck_retry_node',
+        timeout: 1000,
+        retries: { max_attempts: 3 },
+      });
+      const runSpy = vi.spyOn(node, 'run');
+
+      const schedulerDone = runScheduler([node], makeCtx(), options);
+      await vi.runAllTimersAsync();
+      const result = await schedulerDone;
+
+      expect(runSpy).toHaveBeenCalledTimes(1);
+      expect(result.failure?.cause).toMatchObject({ code: 'ENGINE_NODE_TIMEOUT' });
+    });
+
+    it('keeps the timeout failure when a sibling exits successfully while the timed-out run is still stopping', async () => {
+      const slow = new DeferredNode({ id: 'slow', timeout: 1000 });
+      const exiter = new DeferredNode({ id: 'exiter' });
+      const failed: NodeFailedEvent[] = collectEvents(emitter, 'node_failed');
+      const cancelled: NodeCancelledEvent[] = collectEvents(emitter, 'node_cancelled');
+
+      const schedulerDone = runScheduler([slow, exiter], makeCtx(), options);
+      const hasReturned = trackSettled(schedulerDone);
+      await vi.advanceTimersByTimeAsync(1000);
+      exiter.resolve({ status: 'exited', failure: false });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(hasReturned()).toBe(false);
+
+      slow.resolve({ status: 'completed', result: {} });
+      const result = await schedulerDone;
+
+      expect(failed.map((e) => e.nodeId)).toEqual(['slow']);
+      expect(cancelled).toHaveLength(0);
+      expect(result.outcome).toBe('exited');
+      expect(result.success).toBe(false);
+      expect(result.failure?.cause).toMatchObject({ code: 'ENGINE_NODE_TIMEOUT' });
+    });
+
+    it('keeps the timeout as the failure when a sibling fails while the timed-out run is still stopping', async () => {
+      const slow = new DeferredNode({ id: 'slow', timeout: 1000 });
+      const sibling = new DeferredNode({ id: 'sibling' });
+      const failed: NodeFailedEvent[] = collectEvents(emitter, 'node_failed');
+
+      const schedulerDone = runScheduler([slow, sibling], makeCtx(), options);
+      const hasReturned = trackSettled(schedulerDone);
+      await vi.advanceTimersByTimeAsync(1000);
+      sibling.resolve({ status: 'failed', error: new Error('sibling failed') });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(hasReturned()).toBe(false);
+
+      slow.resolve({ status: 'completed', result: {} });
+      const result = await schedulerDone;
+
+      expect(failed.map((e) => e.nodeId)).toEqual(['slow', 'sibling']);
+      expect(result.failure).toMatchObject({
+        nodeId: 'slow',
+        cause: { code: 'ENGINE_NODE_TIMEOUT' },
+      });
+    });
+
+    it('cancels a timed-out node with retries left when a sibling exits, without retrying', async () => {
+      const slow = new DeferredNode({ id: 'slow', timeout: 1000, retries: { max_attempts: 1 } });
+      const exiter = new DeferredNode({ id: 'exiter' });
+      const runSpy = vi.spyOn(slow, 'run');
+      const failed: NodeFailedEvent[] = collectEvents(emitter, 'node_failed');
+      const cancelled: NodeCancelledEvent[] = collectEvents(emitter, 'node_cancelled');
+
+      const schedulerDone = runScheduler([slow, exiter], makeCtx(), options);
+      await vi.advanceTimersByTimeAsync(1000);
+      exiter.resolve({ status: 'exited', failure: false });
+      await vi.advanceTimersByTimeAsync(0);
+      slow.resolve({ status: 'completed', result: {} });
+      const result = await schedulerDone;
+
+      expect(cancelled.map((e) => e.nodeId)).toEqual(['slow']);
+      expect(failed).toHaveLength(0);
+      expect(runSpy).toHaveBeenCalledTimes(1);
+      expect(result.success).toBe(true);
+    });
+
+    it('halts dispatch at the timeout of a final attempt, while its run is still stopping', async () => {
+      const slow = new DeferredNode({ id: 'slow', timeout: 1000 });
+      const blocker = new DeferredNode({ id: 'blocker' });
+      const dependent = new StubNode({ id: 'dependent', depends_on: ['blocker'] });
+
+      const schedulerDone = runScheduler([slow, blocker, dependent], makeCtx(), options);
+      await vi.advanceTimersByTimeAsync(1000);
+      blocker.resolve({ status: 'completed', result: {} });
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(dependent.runCount).toBe(0);
+
+      slow.resolve({ status: 'completed', result: {} });
+      await schedulerDone;
+    });
+
+    it('keeps dispatching while a timed-out attempt has retries left', async () => {
+      const slow = new DeferredNode({ id: 'slow', timeout: 1000, retries: { max_attempts: 1 } });
+      const blocker = new DeferredNode({ id: 'blocker' });
+      const dependent = new StubNode({ id: 'dependent', depends_on: ['blocker'] });
+
+      const schedulerDone = runScheduler([slow, blocker, dependent], makeCtx(), options);
+      await vi.advanceTimersByTimeAsync(1000);
+      blocker.resolve({ status: 'completed', result: {} });
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(dependent.runCount).toBe(1);
+
+      slow.resolve({ status: 'completed', result: {} });
+      await vi.runAllTimersAsync();
+      await schedulerDone;
+    });
+
+    it('keeps a node cancelled when its timeout fires during the exit drain', async () => {
+      const slow = new DeferredNode({ id: 'slow', timeout: 1000 });
+      const exiter = new StubNode({ id: 'exiter' }, { status: 'exited', failure: false });
+      const failed: NodeFailedEvent[] = collectEvents(emitter, 'node_failed');
+      const cancelled: NodeCancelledEvent[] = collectEvents(emitter, 'node_cancelled');
+
+      const schedulerDone = runScheduler([slow, exiter], makeCtx(), options);
+      const hasReturned = trackSettled(schedulerDone);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(hasReturned()).toBe(false);
+
+      slow.resolve({ status: 'completed', result: {} });
+      const result = await schedulerDone;
+
+      expect(cancelled.map((e) => e.nodeId)).toEqual(['slow']);
+      expect(failed).toHaveLength(0);
+      expect(result.success).toBe(true);
+    });
+
+    it.each([
+      ['before', 1000],
+      ['during', 0],
+    ])(
+      'leaves no timer pending after giving up on a node that timed out %s the exit drain',
+      async (_, exitAtMs) => {
+        const stuck = new DeferredNode({ id: 'stuck', timeout: 1000 });
+        const exiter = new DeferredNode({ id: 'exiter' });
+
+        const schedulerDone = runScheduler([stuck, exiter], makeCtx(), options);
+        await vi.advanceTimersByTimeAsync(exitAtMs);
+        exiter.resolve({ status: 'exited', failure: false });
+        await vi.advanceTimersByTimeAsync(GRACE_MS);
+        await schedulerDone;
+
+        expect(vi.getTimerCount()).toBe(0);
+      }
+    );
   });
 
   describe('timeout timer cleanup (no late firing when run beats the timeout)', () => {
