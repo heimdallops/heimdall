@@ -1,7 +1,7 @@
 import { evaluate } from '@marcbachmann/cel-js';
 
 import { EngineError } from './errors.ts';
-import { jsonReplacer } from './json.ts';
+import { bigintReplacer } from './json.ts';
 
 const INTERPOLATION_PATTERN = /\$\{\{\s*([\s\S]+?)\s*\}\}/g;
 
@@ -85,7 +85,7 @@ export const interpolate = (template: string, ctx: Record<string, unknown>): str
     }
 
     if (typeof result === 'object') {
-      return JSON.stringify(result, jsonReplacer);
+      return JSON.stringify(result, bigintReplacer);
     }
 
     throw new EngineError(

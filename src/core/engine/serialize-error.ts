@@ -1,12 +1,12 @@
 import type { SerializedError } from './events.ts';
-import { jsonReplacer } from './json.ts';
+import { bigintReplacer } from './json.ts';
 
 const MAX_CAUSE_DEPTH = 10;
 
 const describeNonError = (value: unknown): string => {
   if (typeof value === 'object' && value !== null) {
     try {
-      return JSON.stringify(value, jsonReplacer);
+      return JSON.stringify(value, bigintReplacer);
     } catch {
       return '[unserializable object]';
     }
@@ -59,7 +59,7 @@ export const serializeError = (err: unknown): SerializedError =>
  * The message of the innermost Error in the `cause` chain — the real reason behind wrappers like
  * the scheduler's "Node failed". Falls back to `String(err)` for non-Errors.
  */
-export const rootErrorMessage = (err: unknown): string => {
+export const getRootErrorMessage = (err: unknown): string => {
   if (!(err instanceof Error)) {
     return String(err);
   }

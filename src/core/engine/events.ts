@@ -1,5 +1,5 @@
-// Run events: the record of one workflow run, one object per line of events.jsonl. The format is
-// documented for outside consumers in schemas/events/event.yaml — keep the two in sync by hand.
+// Heimdall events: the record of one workflow run, one object per line of events.jsonl. The format
+// is documented for consumers in schemas/events/event.yaml.
 
 export type OutputStream = 'stdout' | 'stderr' | 'agent' | 'tool';
 
@@ -45,7 +45,7 @@ interface NodeEventBase<T extends string, D> extends EventBase<T, D> {
 type RunEvent =
   | EventBase<'run.started', { workflow: string; cwd: string; runDirectory: string }>
   | EventBase<'run.exited', { reason?: string; failure: boolean }>
-  | EventBase<'run.completed', { success: boolean; exitReason?: string; error?: SerializedError }>;
+  | EventBase<'run.completed', { success: boolean; reason?: string; error?: SerializedError }>;
 
 type NodeEvent =
   | NodeEventBase<'node.started', Record<string, never>>

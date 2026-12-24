@@ -1,7 +1,8 @@
 import type { EngineEmitter } from './emitter.ts';
 import type { EventData, HeimdallEvent, NodeEventType, NodeRef, RunEventType } from './events.ts';
+import { getRootErrorMessage } from './serialize-error.ts';
 
-export type EventListener = (event: HeimdallEvent) => void;
+export type HeimdallEventListener = (event: HeimdallEvent) => void;
 
 /**
  * Stamps events with the run's envelope (version, sequence, timestamp, runId) and emits them on the
@@ -19,24 +20,21 @@ export interface EventPublisherOptions {
   now?: () => Date;
 }
 
-const errorText = (error: unknown): string =>
-  error instanceof Error ? error.message : String(error);
-
 /**
  * Adds an `event` listener whose errors go to `onError` instead of reaching the emitter, where they
  * would stop the listeners after it. Returns a function that removes it.
  */
 export const subscribeToEvents = (
   emitter: EngineEmitter,
-  listener: EventListener,
-  onError: (error: unknown, event: HeimdallEvent) => void
+  listener: HeimdallEventListener,
+  onError: (err: unknown, event: HeimdallEvent) => void
 ): (() => void) => {
   const safeListener = (event: HeimdallEvent): void => {
     try {
       listener(event);
-    } catch (error) {
+    } catch (err) {
       try {
-        onError(error, event);
+        onError(err, event);
       } catch {
         // Reporting failed too; nothing left to tell.
       }
@@ -65,9 +63,9 @@ export const createEventPublisher = (options: EventPublisherOptions): EventPubli
   const emitEvent = (event: HeimdallEvent): void => {
     try {
       emitter.emit('event', event);
-    } catch (error) {
+    } catch (err) {
       process.emitWarning(
-        `Listener for ${event.type} threw: ${errorText(error)}`,
+        `Listener for ${event.type} threw: ${getRootErrorMessage(err)}`,
         'HeimdallWarning'
       );
     }

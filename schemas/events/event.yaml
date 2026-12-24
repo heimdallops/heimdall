@@ -1,5 +1,5 @@
 $schema: 'https://json-schema.org/draft/2020-12/schema'
-title: Heimdall run event
+title: Heimdall event
 description: |-
   One event of a workflow run — one line of the run's `events.jsonl`.
 
@@ -181,7 +181,7 @@ $defs:
         properties:
           success:
             type: boolean
-          exitReason:
+          reason:
             type: string
             title: Reason given by the exit node, when the run exited early
           error:
