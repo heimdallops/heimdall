@@ -27,6 +27,10 @@ export const RESERVED_IDS: ReadonlySet<string> = new Set([
   'inputs',
   'vars',
   'heimdall',
+  'try',
+  'catch',
+  'finally',
+  'error',
 ]);
 
 export interface NodeRunCompleted {
