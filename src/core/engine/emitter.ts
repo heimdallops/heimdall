@@ -1,5 +1,7 @@
 import { EventEmitter } from 'node:events';
 
+import type { HeimdallEvent } from './events.ts';
+
 export type NodeResult = Record<string, unknown>;
 
 export interface NodeStartedEvent {
@@ -89,6 +91,7 @@ export type SwitchRoutedEvent =
   | { nodeId: string; nodeName: string; matched: false };
 
 export interface EngineEventMap {
+  event: [HeimdallEvent];
   node_started: [NodeStartedEvent];
   node_completed: [NodeCompletedEvent];
   node_skipped: [NodeSkippedEvent];
