@@ -1878,6 +1878,31 @@ describe('runScheduler', () => {
 
       expect(failed.map((e) => e.nodeId)).toEqual(['sibling']);
     });
+
+    it('starts no retry and leaves no timer pending when the scheduler rejects during the backoff after a failed attempt', async () => {
+      const flaky = new SequencedNode(
+        { id: 'flaky', retries: { max_attempts: 1, initial_delay_ms: 1000 } },
+        [{ status: 'failed', error: new Error('flaky') }]
+      );
+      const sibling = new DeferredNode({ id: 'sibling' });
+      emitter.on('node_failed', () => {
+        throw new Error('listener failed');
+      });
+
+      const rejection = expect(runScheduler([flaky, sibling], makeCtx(), options)).rejects.toThrow(
+        'listener failed'
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(vi.getTimerCount()).toBe(1);
+
+      sibling.resolve({ status: 'failed', error: new Error('sibling failed') });
+      await rejection;
+      const timersAfterRejection = vi.getTimerCount();
+      await vi.advanceTimersByTimeAsync(60_000);
+
+      expect(flaky.runCount).toBe(1);
+      expect(timersAfterRejection).toBe(0);
+    });
   });
 
   describe('timeout timer cleanup (no late firing when run beats the timeout)', () => {

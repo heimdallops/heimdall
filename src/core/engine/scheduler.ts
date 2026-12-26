@@ -152,6 +152,7 @@ const runWithRetry = async (
   const maxAttempts = node.retries?.max_attempts ?? RETRY_DEFAULTS.max_attempts;
   const initialDelayMs = node.retries?.initial_delay_ms ?? RETRY_DEFAULTS.initial_delay_ms;
   const maxDelayMs = node.retries?.max_delay_ms ?? RETRY_DEFAULTS.max_delay_ms;
+  const retrySignal = AbortSignal.any([schedulerSignal, drainOverSignal]);
 
   let lastError: unknown;
   let stopped = Promise.resolve(true);
@@ -164,15 +165,15 @@ const runWithRetry = async (
         break;
       }
 
-      if (schedulerSignal.aborted) {
+      if (retrySignal.aborted) {
         break;
       }
 
       const waitMs = computeRetryDelay(attempt, initialDelayMs, maxDelayMs);
-      await sleep(waitMs, schedulerSignal);
+      await sleep(waitMs, retrySignal);
 
       // Re-check after the (possibly early-woken) sleep.
-      if (schedulerSignal.aborted) {
+      if (retrySignal.aborted) {
         break;
       }
     }
@@ -227,7 +228,7 @@ export const runScheduler = async (
   const inFlightSet = new Set<Promise<void>>();
   const controller = new AbortController();
 
-  // Fires on every exit, including throws: ends pending grace waits and abandons runs still stopping, without a retry.
+  // Fires on every exit, including throws: ends pending grace waits and retry backoffs, and abandons runs still stopping, so no retry starts.
   const drainOver = new AbortController();
   using cleanup = new DisposableStack();
   cleanup.defer(() => {
