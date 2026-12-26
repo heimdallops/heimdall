@@ -84,22 +84,19 @@ interface AttemptOutcome {
 
 const waitForStop = async (
   runPromise: Promise<NodeRunResult>,
-  drainSignal: AbortSignal
+  drainOverSignal: AbortSignal
 ): Promise<boolean> => {
   const settled = runPromise.then(
     () => true,
     () => true
   );
 
-  // A timer started during a drain could outlive it; one started earlier can't, as both last CANCELLATION_GRACE_MS.
-  if (drainSignal.aborted) {
-    return settled;
-  }
-
   const graceController = new AbortController();
   const stopped = await Promise.race([
     settled,
-    sleep(CANCELLATION_GRACE_MS, graceController.signal).then(() => false),
+    sleep(CANCELLATION_GRACE_MS, AbortSignal.any([graceController.signal, drainOverSignal])).then(
+      () => false
+    ),
   ]);
   graceController.abort();
 
@@ -111,7 +108,7 @@ const runWithTimeout = async (
   timeoutMs: number | undefined,
   node: BaseNode,
   attemptController: AbortController,
-  drainSignal: AbortSignal
+  drainOverSignal: AbortSignal
 ): Promise<AttemptOutcome> => {
   if (timeoutMs === undefined || timeoutMs <= 0) {
     return { result: await runPromise, stopped: Promise.resolve(true) };
@@ -143,13 +140,13 @@ const runWithTimeout = async (
     { nodeName: node.name }
   );
 
-  return { result: { status: 'failed', error }, stopped: waitForStop(runPromise, drainSignal) };
+  return { result: { status: 'failed', error }, stopped: waitForStop(runPromise, drainOverSignal) };
 };
 
 const runWithRetry = async (
   node: BaseNode,
   schedulerSignal: AbortSignal,
-  drainSignal: AbortSignal,
+  drainOverSignal: AbortSignal,
   buildOptions: (signal: AbortSignal) => Parameters<BaseNode['run']>[0]
 ): Promise<AttemptOutcome> => {
   const maxAttempts = node.retries?.max_attempts ?? RETRY_DEFAULTS.max_attempts;
@@ -190,7 +187,7 @@ const runWithRetry = async (
         node.timeout,
         node,
         attemptController,
-        drainSignal
+        drainOverSignal
       );
 
       if (outcome.result.status !== 'failed') {
@@ -230,6 +227,13 @@ export const runScheduler = async (
   const inFlightSet = new Set<Promise<void>>();
   const controller = new AbortController();
 
+  // Fires on every exit, including throws: ends pending grace waits and abandons runs still stopping, without a retry.
+  const drainOver = new AbortController();
+  using cleanup = new DisposableStack();
+  cleanup.defer(() => {
+    drainOver.abort();
+  });
+
   // Node runs abort when EITHER the scheduler's internal control-flow signal (exit/break) or the
   // external cancellation signal fires.
   const nodeRunSignal = externalSignal
@@ -267,8 +271,8 @@ export const runScheduler = async (
     });
 
     const settle = (result: NodeRunResult): void => {
-      // Once a control-flow signal (exit/break) is recorded or this node was cancelled, discard the settlement
-      if (exitResult || broke || entry.status === 'cancelled') {
+      // Discard settlements after exit/break, after this node's cancellation, or once the scheduler has returned or thrown.
+      if (exitResult || broke || entry.status === 'cancelled' || drainOver.signal.aborted) {
         return;
       }
 
@@ -319,7 +323,7 @@ export const runScheduler = async (
       }
     };
 
-    const promise = runWithRetry(node, nodeRunSignal, controller.signal, buildOptions).then(
+    const promise = runWithRetry(node, nodeRunSignal, drainOver.signal, buildOptions).then(
       async ({ result, stopped }) => {
         settle(result);
 
@@ -455,8 +459,7 @@ export const runScheduler = async (
 
   // Exit/break/external-abort drains all in-flight nodes at once, bounded by a single grace period so a node that ignores its abort can't hang the scheduler forever.
   if ((exitResult || broke || externalSignal?.aborted) && inFlightSet.size > 0) {
-    const graceController = new AbortController();
-    const graceTimeout = sleep(CANCELLATION_GRACE_MS, graceController.signal).then(
+    const graceTimeout = sleep(CANCELLATION_GRACE_MS, drainOver.signal).then(
       () => 'grace' as const
     );
 
@@ -471,9 +474,6 @@ export const runScheduler = async (
         promise.catch(() => undefined);
       }
     }
-
-    // Clear the grace timer so a fast drain doesn't leave a 5-minute timeout keeping the process alive.
-    graceController.abort();
   }
 
   if (exitResult) {
