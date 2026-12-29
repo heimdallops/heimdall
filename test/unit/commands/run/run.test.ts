@@ -633,6 +633,48 @@ describe('run command — run()', () => {
     });
   });
 
+  describe('cancellation', () => {
+    const runCancelled = async (ctx: CliContext, result: WorkflowResult): Promise<void> => {
+      const controller = new AbortController();
+      const workflowStub = makeWorkflowStub();
+      workflowStub.run.mockImplementation((): Promise<WorkflowResult> => {
+        controller.abort();
+
+        return Promise.resolve(result);
+      });
+      workflowFromMock.mockResolvedValue(workflowStub as never);
+
+      await run(ctx, makeInput(), controller.signal);
+    };
+
+    it.each([
+      { mode: 'human', json: false },
+      { mode: 'JSON', json: true },
+    ])(
+      'rejects without reporting success in $mode mode when the workflow resolves successfully',
+      async ({ json }) => {
+        const ctx = makeCtx({ config: { json, verbose: false, debug: false, quiet: false } });
+
+        await expect(runCancelled(ctx, { success: true })).rejects.toMatchObject({
+          name: 'AbortError',
+        });
+
+        expect(ctx.printer.success).not.toHaveBeenCalled();
+        expect(ctx.printer.out).not.toHaveBeenCalled();
+      }
+    );
+
+    it('still writes the failed result in JSON mode', async () => {
+      const ctx = makeCtx({ config: { json: true, verbose: false, debug: false, quiet: false } });
+
+      await expect(runCancelled(ctx, { success: false })).rejects.toMatchObject({
+        code: ERROR_CODE.WORKFLOW_FAILED,
+      });
+
+      expect(ctx.printer.out).toHaveBeenCalledWith(JSON.stringify({ success: false }));
+    });
+  });
+
   // -------------------------------------------------------------------------
   // JSON mode
   // -------------------------------------------------------------------------
@@ -728,7 +770,8 @@ describe('run command — run()', () => {
       await run(ctx, makeInput());
 
       expect(confirm).toHaveBeenCalledWith(
-        expect.objectContaining({ message: expect.stringContaining('Gate') as string })
+        expect.objectContaining({ message: expect.stringContaining('Gate') as string }),
+        expect.anything()
       );
       expect(resolvedResult).toEqual({ approved: true });
     });
@@ -769,7 +812,8 @@ describe('run command — run()', () => {
           choices: expect.arrayContaining([
             expect.objectContaining({ value: 'feedback' }),
           ]) as unknown,
-        })
+        }),
+        expect.anything()
       );
       // Feedback is a rejection that carries guidance, not an approval.
       expect(resolvedResult?.approved).toBe(false);
@@ -821,6 +865,68 @@ describe('run command — run()', () => {
       expect(confirm).not.toHaveBeenCalled();
       expect(select).not.toHaveBeenCalled();
       expect(resolvedResult).toEqual({ approved: true });
+    });
+
+    const unansweredPrompt = new Promise<never>(() => undefined);
+
+    it('closes an open approval prompt when the run is cancelled', async () => {
+      vi.mocked(confirm).mockReturnValue(unansweredPrompt);
+      workflowFromMock.mockResolvedValue(makeApprovalWorkflowStub(false, vi.fn()) as never);
+      const controller = new AbortController();
+
+      await run(makeCtx(), makeInput(), controller.signal);
+      const promptSignal = vi.mocked(confirm).mock.calls[0]![1]?.signal;
+      expect(promptSignal?.aborted).toBe(false);
+
+      controller.abort();
+
+      expect(promptSignal?.aborted).toBe(true);
+    });
+
+    it('closes the feedback prompt when the run is cancelled', async () => {
+      vi.mocked(select).mockResolvedValue('feedback');
+      vi.mocked(input).mockReturnValue(unansweredPrompt);
+      workflowFromMock.mockResolvedValue(makeApprovalWorkflowStub(true, vi.fn()) as never);
+      const controller = new AbortController();
+
+      await run(makeCtx(), makeInput(), controller.signal);
+      const selectSignal = vi.mocked(select).mock.calls[0]![1]?.signal;
+      const inputSignal = vi.mocked(input).mock.calls[0]![1]?.signal;
+      expect(selectSignal?.aborted).toBe(false);
+      expect(inputSignal?.aborted).toBe(false);
+
+      controller.abort();
+
+      expect(selectSignal?.aborted).toBe(true);
+      expect(inputSignal?.aborted).toBe(true);
+    });
+
+    it('closes an open approval prompt when another prompt fails', async () => {
+      vi.mocked(confirm)
+        .mockReturnValueOnce(unansweredPrompt)
+        .mockRejectedValueOnce(new Error('tty closed'));
+      const workflowStub = makeWorkflowStub();
+      workflowStub.run.mockImplementation(async (): Promise<WorkflowResult> => {
+        for (const nodeId of ['first', 'second']) {
+          emitter.emit('approval_requested', {
+            nodeId,
+            nodeName: nodeId,
+            message: 'Continue?',
+            enableFeedback: false,
+            resolve: vi.fn(),
+          });
+        }
+
+        // Lets the rejected prompt be handled before the workflow settles.
+        await new Promise((done) => setImmediate(done));
+
+        return { success: true };
+      });
+      workflowFromMock.mockResolvedValue(workflowStub as never);
+
+      await expect(run(makeCtx(), makeInput())).rejects.toThrow('Approval prompt failed');
+
+      expect(vi.mocked(confirm).mock.calls[0]![1]?.signal?.aborted).toBe(true);
     });
 
     it('fails the run when the approval prompt throws', async () => {
