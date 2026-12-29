@@ -133,15 +133,17 @@ heimdall run deploy.yaml --json
 
 **Exit codes**
 
-| Code | Meaning                                                                       |
-| ---- | ----------------------------------------------------------------------------- |
-| `0`  | Workflow completed successfully                                               |
-| `1`  | An unexpected error occurred                                                  |
-| `2`  | Bad invocation — missing file, unknown/invalid/missing input, or invalid YAML |
-| `3`  | Reserved — application configuration error                                    |
-| `4`  | Reserved — authentication error                                               |
-| `5`  | Workflow configuration error — unreadable file or invalid workflow graph      |
-| `6`  | Workflow ran but failed                                                       |
+| Code  | Meaning                                                                                                      |
+| ----- | ------------------------------------------------------------------------------------------------------------ |
+| `0`   | Workflow completed successfully                                                                              |
+| `1`   | An unexpected error occurred                                                                                 |
+| `2`   | Bad invocation — missing file, unknown/invalid/missing input, or invalid YAML — or run cancelled by a signal |
+| `3`   | Reserved — application configuration error                                                                   |
+| `4`   | Reserved — authentication error                                                                              |
+| `5`   | Workflow configuration error — unreadable file or invalid workflow graph                                     |
+| `6`   | Workflow ran but failed                                                                                      |
+| `130` | Force quit by a second signal (SIGINT) — cleanup skipped                                                     |
+| `143` | Force quit by a second signal (SIGTERM) — cleanup skipped                                                    |
 
 **Workflow YAML**
 

@@ -112,23 +112,27 @@ const coerceInputs = (
 const promptApproval = async (
   nodeName: string,
   message: string,
-  enableFeedback: boolean
+  enableFeedback: boolean,
+  signal: AbortSignal
 ): Promise<ApprovalResult> => {
   const heading = `Approval requested for '${nodeName}': ${message}`;
 
   if (!enableFeedback) {
-    return { approved: await confirm({ message: heading, default: false }) };
+    return { approved: await confirm({ message: heading, default: false }, { signal }) };
   }
 
-  const choice = await select<'approve' | 'feedback' | 'reject'>({
-    message: heading,
-    default: 'reject',
-    choices: [
-      { name: 'Approve', value: 'approve' },
-      { name: 'Reject with feedback', value: 'feedback' },
-      { name: 'Reject', value: 'reject' },
-    ],
-  });
+  const choice = await select<'approve' | 'feedback' | 'reject'>(
+    {
+      message: heading,
+      default: 'reject',
+      choices: [
+        { name: 'Approve', value: 'approve' },
+        { name: 'Reject with feedback', value: 'feedback' },
+        { name: 'Reject', value: 'reject' },
+      ],
+    },
+    { signal }
+  );
 
   if (choice === 'approve') {
     return { approved: true };
@@ -138,7 +142,7 @@ const promptApproval = async (
     return { approved: false };
   }
 
-  const feedback = await input({ message: 'Feedback:' });
+  const feedback = await input({ message: 'Feedback:' }, { signal });
 
   return { approved: false, feedback: feedback.trim() || undefined };
 };
@@ -243,7 +247,7 @@ export const run = async (
 
       void (async (): Promise<void> => {
         try {
-          resolve(await promptApproval(nodeName, message, enableFeedback));
+          resolve(await promptApproval(nodeName, message, enableFeedback, runSignal));
         } catch (err) {
           approvalError ??= err;
           abortController.abort();
@@ -270,6 +274,10 @@ export const run = async (
         exitCode: EXIT_CODE.WORKFLOW_FAILED,
         cause: approvalError,
       });
+    }
+
+    if (result.success) {
+      signal?.throwIfAborted();
     }
 
     if (config.json) {
