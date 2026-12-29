@@ -4,7 +4,7 @@
   "description": "CLI for building deterministic agentic workflows.",
   "type": "module",
   "bin": {
-    "heimdall": "dist/index.js"
+    "heimdall": "dist/npm.js"
   },
   "main": "dist/index.js",
   "files": [
@@ -14,7 +14,7 @@
     "node": ">=24 <25"
   },
   "scripts": {
-    "dev": "node --experimental-strip-types src/index.ts",
+    "dev": "node --experimental-strip-types src/npm.ts",
     "build": "tsup --config tsup.config.ts",
     "build:sea": "tsup --config tsup.config.sea.ts && node --experimental-sea-config sea-config.json",
     "typecheck": "tsc --project tsconfig.json --noEmit",
