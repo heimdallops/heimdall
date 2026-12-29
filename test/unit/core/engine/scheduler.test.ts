@@ -1241,6 +1241,50 @@ describe('runScheduler', () => {
     });
   });
 
+  describe('event identity', () => {
+    it('carries type, path and the attempt number, starting once per attempt', async () => {
+      vi.useFakeTimers();
+      class TypedNode extends SequencedNode {
+        public static override readonly type = 'stub';
+      }
+      const node = new TypedNode({ id: 'flaky', name: 'Flaky', retries: { max_attempts: 1 } }, [
+        { status: 'failed', error: new Error('first') },
+        { status: 'completed', result: {} },
+      ]);
+      const started = collectEvents(emitter, 'node_started');
+      const completed = collectEvents(emitter, 'node_completed');
+
+      const schedulerDone = runScheduler([node], makeCtx(), { ...options, scopePath: ['lp[0]'] });
+      await vi.runAllTimersAsync();
+      await schedulerDone;
+
+      const identity = {
+        nodeId: 'flaky',
+        nodeName: 'Flaky',
+        nodeType: 'stub',
+        path: ['lp[0]', 'flaky'],
+      };
+      expect(started).toEqual([
+        { ...identity, attempt: 1 },
+        { ...identity, attempt: 2 },
+      ]);
+      expect(completed).toEqual([{ ...identity, attempt: 2, result: {} }]);
+    });
+
+    it('reports why a node was skipped, with attempt 0', async () => {
+      const nodeA = new StubNode({ id: 'a', if: 'false' });
+      const nodeB = new StubNode({ id: 'b', depends_on: ['a'] });
+      const skipped = collectEvents(emitter, 'node_skipped');
+
+      await runScheduler([nodeA, nodeB], makeCtx(), options);
+
+      expect(skipped).toMatchObject([
+        { nodeId: 'a', attempt: 0, reason: 'if' },
+        { nodeId: 'b', attempt: 0, reason: 'dependency_skipped' },
+      ]);
+    });
+  });
+
   describe('approval flow', () => {
     it('blocks an approval node until the hook resolves, then emits node_completed for it', async () => {
       const gate = new ApprovalNode({

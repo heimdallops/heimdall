@@ -122,6 +122,8 @@ const makeInput = (overrides: Partial<RunInput> = {}): RunInput => ({
   ...overrides,
 });
 
+const nodeIdentity = { nodeId: 'n1', nodeType: 'bash', path: ['n1'], attempt: 1 };
+
 /**
  * Create an EventEmitter typed as EngineEmitter.
  */
@@ -483,7 +485,7 @@ describe('run command — run()', () => {
     it('calls printer.info when node_started fires', async () => {
       const workflowStub = makeWorkflowWithEvents([
         (): void => {
-          emitter.emit('node_started', { nodeId: 'n1', nodeName: 'My Node' });
+          emitter.emit('node_started', { ...nodeIdentity, nodeName: 'My Node' });
         },
       ]);
       workflowFromMock.mockResolvedValue(workflowStub as never);
@@ -497,7 +499,7 @@ describe('run command — run()', () => {
     it('calls printer.success when node_completed fires', async () => {
       const workflowStub = makeWorkflowWithEvents([
         (): void => {
-          emitter.emit('node_completed', { nodeId: 'n1', nodeName: 'My Node', result: {} });
+          emitter.emit('node_completed', { ...nodeIdentity, nodeName: 'My Node', result: {} });
         },
       ]);
       workflowFromMock.mockResolvedValue(workflowStub as never);
@@ -511,7 +513,7 @@ describe('run command — run()', () => {
     it('calls printer.warn when node_skipped fires', async () => {
       const workflowStub = makeWorkflowWithEvents([
         (): void => {
-          emitter.emit('node_skipped', { nodeId: 'n1', nodeName: 'My Node' });
+          emitter.emit('node_skipped', { ...nodeIdentity, nodeName: 'My Node', reason: 'if' });
         },
       ]);
       workflowFromMock.mockResolvedValue(workflowStub as never);
@@ -525,7 +527,7 @@ describe('run command — run()', () => {
     it('calls printer.warn when node_cancelled fires', async () => {
       const workflowStub = makeWorkflowWithEvents([
         (): void => {
-          emitter.emit('node_cancelled', { nodeId: 'n1', nodeName: 'My Node' });
+          emitter.emit('node_cancelled', { ...nodeIdentity, nodeName: 'My Node' });
         },
       ]);
       workflowFromMock.mockResolvedValue(workflowStub as never);
@@ -540,7 +542,7 @@ describe('run command — run()', () => {
       const workflowStub = makeWorkflowWithEvents([
         (): void => {
           emitter.emit('node_failed', {
-            nodeId: 'n1',
+            ...nodeIdentity,
             nodeName: 'My Node',
             error: new Error('boom'),
           });
@@ -559,7 +561,7 @@ describe('run command — run()', () => {
       const workflowStub = makeWorkflowWithEvents([
         (): void => {
           emitter.emit('node_failed', {
-            nodeId: 'n1',
+            ...nodeIdentity,
             nodeName: 'Fail Step',
             error: 'string error',
           });
@@ -577,7 +579,7 @@ describe('run command — run()', () => {
       const workflowStub = makeWorkflowWithEvents([
         (): void => {
           emitter.emit('node_failed', {
-            nodeId: 'n1',
+            ...nodeIdentity,
             nodeName: 'Ask',
             error: new Error('Node failed (node: "Ask")', {
               cause: new Error('Native CLI binary for darwin-arm64 not found'),

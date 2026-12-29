@@ -27,6 +27,8 @@ import { heimdallDataDir } from './data-dir.ts';
 import type { EngineEmitter } from './emitter.ts';
 import { createEngineEmitter } from './emitter.ts';
 import { EngineConfigError, EngineError, EngineValidationError } from './errors.ts';
+import type { WorkflowEvents } from './event-publisher.ts';
+import { createEventPublisher } from './event-publisher.ts';
 import type { AdapterFactory, BaseNode, ExecutionContext } from './nodes/base.ts';
 import { BreakNode } from './nodes/break.ts';
 import { nodeRegistry } from './nodes/registry.ts';
@@ -36,6 +38,7 @@ import { WorkflowDefinitionSchema } from './schema.ts';
 
 export interface WorkflowRunOptions {
   readonly inputs: Record<string, string | number | bigint | boolean>;
+  // The engine's internal events. Needed to answer approvals; to observe a run, use `Workflow.events`.
   readonly emitter?: EngineEmitter | undefined;
   readonly cwd?: string | undefined;
   readonly adapterFactory?: AdapterFactory | undefined;
@@ -77,6 +80,7 @@ const coerceDeclaredInteger = (
 export class Workflow {
   private readonly definition: WorkflowDefinition;
   private readonly sortedNodes: BaseNode[];
+  private readonly publisher = createEventPublisher();
 
   private started = false;
 
@@ -106,6 +110,11 @@ export class Workflow {
    */
   public get inputs(): ReadonlyMap<string, InputDeclaration> {
     return new Map(Object.entries(this.definition.inputs ?? {}));
+  }
+
+  /** The run's events. Subscribe before calling {@link Workflow.run}. */
+  public get events(): WorkflowEvents {
+    return this.publisher;
   }
 
   /**
@@ -138,8 +147,16 @@ export class Workflow {
     const sessionDir = join(runDir, 'session');
 
     let result: WorkflowResult | undefined;
+    let error: unknown;
+
+    this.publisher.attach(emitter, runId);
 
     try {
+      emitter.emit('workflow_started', {
+        workflow: this.definition.name,
+        cwd,
+        runDirectory: runDir,
+      });
       await mkdir(sessionDir, { recursive: true });
 
       const ctx: ExecutionContext = {
@@ -170,11 +187,18 @@ export class Workflow {
       }
 
       return { success: result.success, exitReason: result.exitReason };
+    } catch (err) {
+      error = err;
+      throw err;
     } finally {
       // workflow_completed must always be the terminal event, even when mkdir,
       // the scheduler, or teardown throw. `result?.success ?? false` reports
       // failure when we never reached a scheduler result.
-      emitter.emit('workflow_completed', { success: result?.success ?? false });
+      emitter.emit('workflow_completed', {
+        success: error === undefined && (result?.success ?? false),
+        exitReason: result?.exitReason,
+        error,
+      });
     }
   }
 

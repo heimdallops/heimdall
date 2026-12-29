@@ -1,34 +1,39 @@
 import { EventEmitter } from 'node:events';
 
-import type { HeimdallEvent } from './events.ts';
-
 export type NodeResult = Record<string, unknown>;
 
-export interface NodeStartedEvent {
+export interface NodeEventIdentity {
   nodeId: string;
   nodeName: string;
+  // The node type's YAML key, e.g. `bash`.
+  nodeType: string;
+  // Same segments as NodeRunOptions.instancePath.
+  path: readonly string[];
+  // 1-based; 0 when the node was never dispatched.
+  attempt: number;
 }
 
-export interface NodeCompletedEvent {
-  nodeId: string;
-  nodeName: string;
+/** Emitted once per attempt. */
+export type NodeStartedEvent = NodeEventIdentity;
+
+export interface NodeCompletedEvent extends NodeEventIdentity {
   result: NodeResult;
 }
 
-export interface NodeSkippedEvent {
-  nodeId: string;
-  nodeName: string;
+export interface NodeSkippedEvent extends NodeEventIdentity {
+  reason: 'if' | 'dependency_skipped';
 }
 
-export interface NodeCancelledEvent {
-  nodeId: string;
-  nodeName: string;
-}
+export type NodeCancelledEvent = NodeEventIdentity;
 
-export interface NodeFailedEvent {
-  nodeId: string;
-  nodeName: string;
+export interface NodeFailedEvent extends NodeEventIdentity {
   error: unknown;
+}
+
+export interface WorkflowStartedEvent {
+  workflow: string;
+  cwd: string;
+  runDirectory: string;
 }
 
 export interface WorkflowExitedEvent {
@@ -38,6 +43,9 @@ export interface WorkflowExitedEvent {
 
 export interface WorkflowCompletedEvent {
   success: boolean;
+  exitReason?: string | undefined;
+  // Set when the run itself threw, not when a node failed.
+  error?: unknown;
 }
 
 export interface ApprovalResult {
@@ -91,7 +99,7 @@ export type SwitchRoutedEvent =
   | { nodeId: string; nodeName: string; matched: false };
 
 export interface EngineEventMap {
-  event: [HeimdallEvent];
+  workflow_started: [WorkflowStartedEvent];
   node_started: [NodeStartedEvent];
   node_completed: [NodeCompletedEvent];
   node_skipped: [NodeSkippedEvent];

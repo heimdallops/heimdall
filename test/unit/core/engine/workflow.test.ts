@@ -15,6 +15,7 @@ import {
   EngineError,
   EngineValidationError,
 } from '../../../../src/core/engine/errors.ts';
+import type { HeimdallEvent } from '../../../../src/core/engine/events.ts';
 import type { NodeRunCompleted, NodeRunOptions } from '../../../../src/core/engine/nodes/base.ts';
 import { BaseNode } from '../../../../src/core/engine/nodes/base.ts';
 import { nodeRegistry } from '../../../../src/core/engine/nodes/registry.ts';
@@ -582,6 +583,73 @@ nodes:
       }
 
       await expect(second).rejects.toBeInstanceOf(EngineError);
+    });
+  });
+
+  describe('workflow.events', () => {
+    const record = (workflow: Workflow): HeimdallEvent[] => {
+      const events: HeimdallEvent[] = [];
+      workflow.events.subscribe((event) => events.push(event));
+
+      return events;
+    };
+
+    it('publishes the whole run without an emitter being passed in', async () => {
+      const workflow = await Workflow.from(minimalWorkflow);
+      const events = record(workflow);
+
+      await workflow.run({ inputs: {}, cwd: '/tmp' });
+
+      expect(events.map((event) => event.type)).toEqual([
+        'run.started',
+        'node.started',
+        'node.completed',
+        'run.completed',
+      ]);
+      expect(events[0]!.data).toMatchObject({ workflow: 'minimal', cwd: '/tmp' });
+      expect(events[1]).toMatchObject({
+        node: { id: 'step1', type: 'bash', path: ['step1'], attempt: 1 },
+      });
+    });
+
+    it('identifies nodes in a loop body by iteration', async () => {
+      const workflow = await Workflow.from(`
+name: looped
+nodes:
+  - id: lp
+    loop:
+      max_iterations: 2
+      nodes:
+        - id: body
+          bash: "true"
+`);
+      const events = record(workflow);
+
+      await workflow.run({ inputs: {} });
+
+      expect(
+        events.flatMap((event) =>
+          event.type === 'node.completed' ? [event.node.path.join('/')] : []
+        )
+      ).toEqual(['lp[0]/body', 'lp[1]/body', 'lp']);
+    });
+
+    it('fails an approval instead of hanging when only events are subscribed', async () => {
+      const workflow = await Workflow.from(`
+name: gated
+nodes:
+  - id: gate
+    approval:
+      message: Ship?
+`);
+      const events = record(workflow);
+
+      const result = await workflow.run({ inputs: {} });
+
+      expect(result.success).toBe(false);
+      expect(events.find((event) => event.type === 'node.failed')).toMatchObject({
+        data: { error: { cause: { code: 'ENGINE_APPROVAL_NO_LISTENER' } } },
+      });
     });
   });
 

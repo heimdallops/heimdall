@@ -83,18 +83,18 @@ $defs:
         type: string
         title: Node type
         description: >-
-          The node type's YAML key: `bash`, `agent`, `prompt`, `prompt_file`, `loop`, `approval`,
-          `exit` or `break`.
+          The node type's YAML key: `bash`, `agent`, `prompt`, `prompt_file`, `loop`, `switch`,
+          `worktree`, `approval`, `exit` or `break`.
       path:
         type: array
         items:
-          type: [string, integer]
+          type: string
         minItems: 1
         title: Location of this instance from the workflow root
         description: >-
-          Node ids interleaved with 0-based loop iteration indexes, ending with this node's id.
-          A top-level node is `["build"]`; the `fix` node in the second iteration of loop
-          `retry_loop` is `["retry_loop", 1, "fix"]`.
+          The ids of the enclosing nodes, outermost first, then this node's id. A loop carries its
+          0-based iteration and a switch its selected case. A top-level node is `["build"]`; the
+          `fix` node in the second iteration of loop `retry_loop` is `["retry_loop[1]", "fix"]`.
       attempt:
         type: integer
         minimum: 0

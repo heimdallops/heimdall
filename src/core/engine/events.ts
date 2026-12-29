@@ -8,10 +8,10 @@ export interface NodeRef {
   readonly id: string;
   /** The node's display name (name, falling back to id). */
   readonly name: string;
-  /** The node type's YAML key: 'bash', 'agent', 'prompt', 'prompt_file', 'loop', 'approval', 'exit', 'break'. */
+  /** The node type's YAML key, e.g. 'bash' or 'loop'. */
   readonly type: string;
-  /** Node ids and 0-based loop iteration indexes from the root, e.g. ['retry_loop', 1, 'fix']. */
-  readonly path: readonly (string | number)[];
+  /** Enclosing nodes from the root, then this node, e.g. ['retry_loop[1]', 'fix']. */
+  readonly path: readonly string[];
   /** 1-based attempt number; 0 when the node was never dispatched (skipped, `if` error). */
   readonly attempt: number;
 }
@@ -59,9 +59,3 @@ type NodeEvent =
   | NodeEventBase<'approval.resolved', { approved: boolean; feedback?: string }>;
 
 export type HeimdallEvent = RunEvent | NodeEvent;
-export type RunEventType = RunEvent['type'];
-export type NodeEventType = NodeEvent['type'];
-export type EventData<T extends HeimdallEvent['type']> = Extract<
-  HeimdallEvent,
-  { type: T }
->['data'];

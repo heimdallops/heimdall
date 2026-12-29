@@ -142,6 +142,9 @@ export interface BaseNodeData {
 }
 
 export abstract class BaseNode<R extends NodeRunResult = NodeRunResult> {
+  // The node type's YAML key. Every registered node class overrides it.
+  public static readonly type: string = 'unknown';
+
   public readonly id: string;
   public readonly name: string | undefined;
   public readonly timeout: number | undefined;
@@ -215,6 +218,10 @@ export abstract class BaseNode<R extends NodeRunResult = NodeRunResult> {
 
   public displayName(): string {
     return this.name ?? this.id;
+  }
+
+  public type(): string {
+    return (this.constructor as typeof BaseNode).type;
   }
 
   public abstract run(options: NodeRunOptions): Promise<R>;
