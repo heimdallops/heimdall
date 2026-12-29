@@ -2,7 +2,7 @@ import { z } from 'zod';
 
 import { platformSchema } from '../platform/index.ts';
 
-export const RetryPolicySchema = z.object({
+export const RetryPolicySchema = z.strictObject({
   max_attempts: z.number().min(0).optional(),
   initial_delay_ms: z.number().min(0).optional(),
   max_delay_ms: z.number().min(0).optional(),
@@ -11,7 +11,7 @@ export const RetryPolicySchema = z.object({
 export type RetryPolicy = z.infer<typeof RetryPolicySchema>;
 
 export const InputDeclarationSchema = z
-  .object({
+  .strictObject({
     type: z.enum(['string', 'number', 'integer', 'boolean']),
     description: z.string().optional(),
     default: z.union([z.string(), z.number(), z.boolean()]).optional(),
@@ -49,26 +49,39 @@ export const InputDeclarationSchema = z
 
 export type InputDeclaration = z.infer<typeof InputDeclarationSchema>;
 
-export const WorkspaceConfigSchema = z.object({
-  worktree: z.boolean().optional(),
-});
-
-export type WorkspaceConfig = z.infer<typeof WorkspaceConfigSchema>;
-
 const idPattern = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
-// The CEL context sanitizer drops these keys, so an id spelling one of them is absent from every
-// id-keyed expression map.
-const blockedIds = new Set(['__proto__', 'constructor', 'prototype']);
+// The CEL context sanitizer drops these keys from every expression context.
+const blockedKeys = new Set(['__proto__', 'constructor', 'prototype']);
 
 const NodeIdSchema = z
   .string()
   .regex(idPattern, `Node id must match ${idPattern.source}`)
-  .refine((id) => !blockedIds.has(id), {
-    message: `Node id must not be one of: ${[...blockedIds].join(', ')}`,
+  .refine((id) => !blockedKeys.has(id), {
+    message: `Node id must not be one of: ${[...blockedKeys].join(', ')}`,
   });
 
-const BaseNodeSchema = z.object({
+// Checked on the raw input because z.record skips a __proto__ key without validating it.
+const OutputsSchema = z
+  .unknown()
+  .superRefine((outputs, ctx) => {
+    if (typeof outputs !== 'object' || outputs === null) {
+      return;
+    }
+
+    for (const key of blockedKeys) {
+      if (Object.hasOwn(outputs, key)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: [key],
+          message: `Output key must not be one of: ${[...blockedKeys].join(', ')}`,
+        });
+      }
+    }
+  })
+  .pipe(z.record(z.string(), z.string()));
+
+const BaseNodeSchema = z.strictObject({
   id: NodeIdSchema,
   name: z.string().optional(),
   depends_on: z.array(NodeIdSchema).optional(),
@@ -104,7 +117,7 @@ export const PromptFileNodeSchema = AgenticBaseNodeSchema.extend({
 });
 
 export const ApprovalNodeSchema = BaseNodeSchema.extend({
-  approval: z.object({
+  approval: z.strictObject({
     message: z.string(),
     exit_on_no: z.boolean().default(false),
     enable_feedback: z.boolean().default(false),
@@ -112,7 +125,7 @@ export const ApprovalNodeSchema = BaseNodeSchema.extend({
 });
 
 export const ExitNodeSchema = BaseNodeSchema.extend({
-  exit: z.object({
+  exit: z.strictObject({
     reason: z.string().optional(),
     failure: z.boolean().optional(),
   }),
@@ -145,9 +158,18 @@ export type LoopNode = z.infer<typeof BaseNodeSchema> & {
   };
 };
 
+// A node that runs other nodes is never retried as a whole; its body nodes carry their own retries.
+const unsupportedRetries = (nodeType: string): z.ZodOptional<z.ZodNever> =>
+  z
+    .never({
+      error: `retries is not supported on a ${nodeType} node; set retries on the nodes inside it`,
+    })
+    .optional();
+
 export const LoopNodeSchema = BaseNodeSchema.extend({
+  retries: unsupportedRetries('loop'),
   loop: z
-    .object({
+    .strictObject({
       // An empty expression is normalized to unset so it cannot satisfy the bound refine below
       // and produce a loop that LoopNode then runs unconditionally.
       until: z
@@ -160,7 +182,7 @@ export const LoopNodeSchema = BaseNodeSchema.extend({
         .transform((value) => (value === '' ? undefined : value)),
       max_iterations: z.number().int().min(1).optional(),
       nodes: z.array(NodeSchema).min(1),
-      outputs: z.record(z.string(), z.string()).optional(),
+      outputs: OutputsSchema.optional(),
     })
     .refine(
       (data) =>
@@ -169,6 +191,99 @@ export const LoopNodeSchema = BaseNodeSchema.extend({
     )
     .refine((data) => !(data.until !== undefined && data.while !== undefined), {
       message: 'loop cannot specify both until and while',
+    }),
+});
+
+export const WorktreeNodeSchema = BaseNodeSchema.extend({
+  retries: unsupportedRetries('worktree'),
+  worktree: z.strictObject({
+    branch: z.string(),
+    base_ref: z.string().optional(),
+    name: z.string().optional(),
+    dir: z.string().optional(),
+    cleanup: z.union([z.boolean(), z.string()]).optional(),
+    force_cleanup: z.union([z.boolean(), z.string()]).optional(),
+    cleanup_on_failure: z.union([z.boolean(), z.string()]).optional(),
+    nodes: z.array(NodeSchema).min(1),
+    outputs: OutputsSchema.optional(),
+  }),
+});
+
+const SwitchCaseEntrySchema = z.strictObject({
+  id: NodeIdSchema.refine((id) => id !== 'default', {
+    message: "case id 'default' is reserved for the default entry",
+  }),
+  case: z.string(),
+  default: z.undefined().optional(),
+  nodes: z.array(NodeSchema).min(1),
+  outputs: OutputsSchema.optional(),
+});
+
+const SwitchDefaultEntrySchema = z.strictObject({
+  id: z.never({ error: "the default entry takes no id; its identity is 'default'" }).optional(),
+  case: z.never({ error: 'a switch entry is either a case or a default, not both' }).optional(),
+  default: z.literal(true),
+  nodes: z.array(NodeSchema).min(1),
+  outputs: OutputsSchema.optional(),
+});
+
+export const SwitchNodeSchema = BaseNodeSchema.extend({
+  retries: unsupportedRetries('switch'),
+  switch: z
+    .strictObject({
+      cases: z
+        .array(
+          z.discriminatedUnion('default', [SwitchCaseEntrySchema, SwitchDefaultEntrySchema], {
+            error: (issue) =>
+              issue.code === 'invalid_union'
+                ? 'default must be true; omit it on a case entry'
+                : undefined,
+          })
+        )
+        .min(1)
+        .superRefine((cases, ctx) => {
+          const caseIds = new Set<string>();
+
+          cases.forEach((entry, index) => {
+            if (entry.default === true) {
+              if (index !== cases.length - 1) {
+                ctx.addIssue({
+                  code: 'custom',
+                  path: [index, 'default'],
+                  message: 'a switch allows one default entry, and it must be the last entry',
+                });
+              }
+
+              return;
+            }
+
+            if (caseIds.has(entry.id)) {
+              ctx.addIssue({
+                code: 'custom',
+                path: [index, 'id'],
+                message: `Duplicate case id: '${entry.id}'`,
+              });
+            }
+
+            caseIds.add(entry.id);
+          });
+        }),
+      outputs: OutputsSchema.optional(),
+    })
+    .superRefine((data, ctx) => {
+      const contract = new Set(Object.keys(data.outputs ?? {}));
+
+      data.cases.forEach((entry, index) => {
+        for (const key of Object.keys(entry.outputs ?? {})) {
+          if (!contract.has(key)) {
+            ctx.addIssue({
+              code: 'custom',
+              path: ['cases', index, 'outputs', key],
+              message: `output '${key}' is not declared in the switch's outputs`,
+            });
+          }
+        }
+      });
     }),
 });
 
@@ -181,7 +296,7 @@ export type ApprovalNode = z.infer<typeof ApprovalNodeSchema>;
 export type ExitNode = z.infer<typeof ExitNodeSchema>;
 export type BreakNode = z.infer<typeof BreakNodeSchema>;
 
-export const WorkflowDefinitionSchema = z.object({
+export const WorkflowDefinitionSchema = z.strictObject({
   name: z.string().min(1),
   version: z.string().optional(),
   description: z.string().optional(),
@@ -189,7 +304,6 @@ export const WorkflowDefinitionSchema = z.object({
   platform_options: z.record(z.string(), z.unknown()).optional(),
   inputs: z.record(z.string(), InputDeclarationSchema).optional(),
   vars: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).optional(),
-  workspace: WorkspaceConfigSchema.optional(),
   nodes: z.array(NodeSchema).min(1),
 });
 

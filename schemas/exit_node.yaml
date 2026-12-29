@@ -18,5 +18,7 @@ allOf:
               When true, the workflow exits with a non-zero status code indicating
               abnormal termination. When false (default), the exit is treated as
               successful completion.
+        additionalProperties: false
     required:
       - exit
+unevaluatedProperties: false

@@ -1,5 +1,6 @@
 import '../../../../src/core/engine/nodes/approval.ts';
 import '../../../../src/core/engine/nodes/bash.ts';
+import '../../../../src/core/engine/nodes/loop.ts';
 
 import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -184,6 +185,25 @@ nodes:
       });
     });
 
+    it('rejects a node inside a loop body carrying an unknown key, naming the node and the key', async () => {
+      const yaml = `
+name: typo
+nodes:
+  - id: repeat
+    loop:
+      max_iterations: 1
+      nodes:
+        - id: inner
+          bash: "true"
+          enviroment: {}
+`;
+
+      await expect(Workflow.from(yaml)).rejects.toMatchObject({
+        message: 'Node "inner" failed schema validation',
+        cause: { issues: [{ code: 'unrecognized_keys', keys: ['enviroment'] }] },
+      });
+    });
+
     describe('DAG structural errors', () => {
       it('throws EngineConfigError when a node references an unknown depends_on id', async () => {
         const yaml = `
@@ -265,6 +285,23 @@ nodes:
         expect(err).toBeInstanceOf(EngineConfigError);
         expect((err as EngineConfigError).message).toContain("Node id 'each' is reserved");
       });
+
+      it.each(['try', 'catch', 'finally', 'error'])(
+        'throws EngineConfigError when a node uses %s as its id',
+        async (id) => {
+          const yaml = `
+name: try-reserved-id
+nodes:
+  - id: ${id}
+    bash: "true"
+`;
+
+          const err = await Workflow.from(yaml).catch((e: unknown) => e);
+
+          expect(err).toBeInstanceOf(EngineConfigError);
+          expect((err as EngineConfigError).message).toContain(`Node id '${id}' is reserved`);
+        }
+      );
 
       it('throws EngineConfigError when a loop node uses a reserved word as its own id', async () => {
         const yaml = `
@@ -686,6 +723,48 @@ nodes:
       // than an unrelated, stale, or hardcoded value.
       expect(sessionDir.startsWith(join(xdgRoot, 'heimdall', 'runs'))).toBe(true);
       expect(sessionDir.split(/[/\\]/).pop()).toBe('session');
+    });
+  });
+
+  describe('workflow.run — instance identity', () => {
+    it("passes a top-level node the run's own id and an instance path of just its own id", async () => {
+      const captured: NodeRunOptions[] = [];
+
+      class IdentityCapturingNode extends BaseNode<NodeRunCompleted> {
+        public static matches(raw: Record<string, unknown>): boolean {
+          return 'test_capture_identity' in raw;
+        }
+
+        public static parse(raw: Record<string, unknown>): BaseNode {
+          return new IdentityCapturingNode({ id: raw['id'] as string });
+        }
+
+        public override run(options: NodeRunOptions): Promise<NodeRunCompleted> {
+          captured.push(options);
+
+          return Promise.resolve({ status: 'completed', result: {} });
+        }
+      }
+      nodeRegistry.register(IdentityCapturingNode);
+
+      const yaml = `
+name: identity
+nodes:
+  - id: probe
+    test_capture_identity: true
+`;
+
+      await (await Workflow.from(yaml)).run({ inputs: {} });
+      await (await Workflow.from(yaml)).run({ inputs: {} });
+
+      expect(captured).toHaveLength(2);
+      const [first, second] = captured as [NodeRunOptions, NodeRunOptions];
+      expect(first.instancePath).toEqual(['probe']);
+      expect(first.ctx.heimdall.session_dir).toBe(
+        join(xdgRoot, 'heimdall', 'runs', first.runId, 'session')
+      );
+      expect(first.runId).not.toBe('');
+      expect(second.runId).not.toBe(first.runId);
     });
   });
 

@@ -1,0 +1,33 @@
+$schema: 'https://json-schema.org/draft/2020-12/schema'
+description: >-
+  Output of a worktree_node. A downstream node that declares this one reads it as
+  `self.needs.<worktree_id>.<property>` — see `schemas/expression_context.yaml`.
+type: object
+properties:
+  branch:
+    type: string
+    title: Branch the worktree was created on
+  head:
+    type: string
+    title: SHA of the worktree's HEAD when its body completed
+  path:
+    type: string
+    title: Absolute path of the worktree, while it still exists
+    description: Empty once the worktree has been removed.
+  removed:
+    type: boolean
+    title: Whether the worktree has been removed
+    description: True exactly when path is empty.
+  output:
+    type: object
+    title: Resolved values declared in the worktree's outputs map
+    description: >-
+      Each key is a name declared under outputs; its value is the result of evaluating the
+      corresponding CEL expression after the body completed.
+    additionalProperties: true
+required:
+  - branch
+  - head
+  - path
+  - removed
+  - output

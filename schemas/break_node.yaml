@@ -18,3 +18,4 @@ allOf:
           ignored; only the presence of this field matters.
     required:
       - break
+unevaluatedProperties: false

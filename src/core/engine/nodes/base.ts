@@ -27,6 +27,10 @@ export const RESERVED_IDS: ReadonlySet<string> = new Set([
   'inputs',
   'vars',
   'heimdall',
+  'try',
+  'catch',
+  'finally',
+  'error',
 ]);
 
 export interface NodeRunCompleted {
@@ -90,8 +94,7 @@ export interface LoopScopeEntry extends ScopeEntryBase {
 
 export interface WorktreeScopeEntry extends ScopeEntryBase {
   readonly path: string;
-  // Absent in detached mode.
-  readonly branch?: string | undefined;
+  readonly branch: string;
   readonly base_commit: string;
 }
 
@@ -123,6 +126,10 @@ export interface NodeRunOptions {
   platform?: PlatformRuntime | undefined;
   emitter: EngineEmitter;
   signal: AbortSignal;
+  // Engine-only identity; not CEL bindings.
+  runId: string;
+  // Enclosing scoped nodes outermost first, then this node: `id`, or `id[iteration]` for a loop.
+  instancePath: readonly string[];
 }
 
 export interface BaseNodeData {

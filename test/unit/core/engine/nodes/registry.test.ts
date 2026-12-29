@@ -118,3 +118,19 @@ describe('nodeRegistry.parseNode', () => {
     });
   });
 });
+
+describe('nodeRegistry with the switch node', () => {
+  it('parses a raw node with a switch key into a SwitchNode whose body nodes are parsed through the registry', async () => {
+    const { nodeRegistry } = await freshRegistry();
+    const { SwitchNode } = await import('../../../../../src/core/engine/nodes/switch.ts');
+    await import('../../../../../src/core/engine/nodes/bash.ts');
+
+    const result = nodeRegistry.parseNode({
+      id: 'sw',
+      switch: { cases: [{ id: 'a', case: 'true', nodes: [{ id: 'x', bash: 'true' }] }] },
+    });
+
+    expect(result).toBeInstanceOf(SwitchNode);
+    expect([...result.validateIds(new Set<string>())].sort()).toEqual(['sw', 'x']);
+  });
+});

@@ -95,3 +95,24 @@ export const topologicalSort = (nodes: BaseNode[]): BaseNode[] => {
 
   return order.map((id) => nodeById.get(id)!);
 };
+
+// depends_on references and cycles are scoped to the body list, so a body node cannot reference a
+// node outside it.
+export const validateBody = (nodes: BaseNode[]): void => {
+  validateDependencyReferences(nodes);
+  topologicalSort(nodes);
+
+  for (const node of nodes) {
+    node.validate();
+  }
+};
+
+export const validateBodyIds = (seen: Set<string>, nodes: readonly BaseNode[]): Set<string> => {
+  let claimed = seen;
+
+  for (const node of nodes) {
+    claimed = node.validateIds(claimed);
+  }
+
+  return claimed;
+};

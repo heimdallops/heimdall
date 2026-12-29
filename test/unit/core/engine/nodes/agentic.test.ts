@@ -170,6 +170,8 @@ const makeOptions = (
   overrides: Partial<NodeRunOptions> = {}
 ): NodeRunOptions => ({
   ctx: makeCtx(),
+  runId: 'run-1',
+  instancePath: ['node'],
   platform: runtime,
   emitter: createEngineEmitter(),
   signal: new AbortController().signal,

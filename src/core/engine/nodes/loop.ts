@@ -1,5 +1,5 @@
 import { evalCel } from '../cel.ts';
-import { topologicalSort, validateDependencyReferences } from '../dag-utils.ts';
+import { validateBody, validateBodyIds } from '../dag-utils.ts';
 import type { NodeResult } from '../emitter.ts';
 import { NodeError } from '../errors.ts';
 import { buildCheckpointContext, extendScope, selectDeclaredNeeds } from '../expression-context.ts';
@@ -46,7 +46,6 @@ export class LoopNode extends BaseNode<NodeRunCompleted | NodeRunExited | NodeRu
       ...(data.depends_on !== undefined ? { depends_on: data.depends_on } : {}),
       ...(data.if !== undefined ? { if: data.if } : {}),
       ...(data.timeout !== undefined ? { timeout: data.timeout } : {}),
-      ...(data.retries !== undefined ? { retries: data.retries } : {}),
       until: data.loop.until,
       while: data.loop.while,
       maxIterations: data.loop.max_iterations,
@@ -64,32 +63,19 @@ export class LoopNode extends BaseNode<NodeRunCompleted | NodeRunExited | NodeRu
     this.outputs = data.outputs;
   }
 
-  // Validates the loop body in isolation: depends_on references and cycles are
-  // scoped to the body list, so a body node cannot reference a node outside the
-  // loop. Nested loops validate recursively.
   public override validate(): void {
-    validateDependencyReferences(this.bodyNodes);
-    topologicalSort(this.bodyNodes);
-
-    for (const node of this.bodyNodes) {
-      node.validate();
-    }
+    validateBody(this.bodyNodes);
   }
 
   public override validateIds(seen: Set<string>): Set<string> {
-    let claimed = super.validateIds(seen);
-
-    for (const node of this.bodyNodes) {
-      claimed = node.validateIds(claimed);
-    }
-
-    return claimed;
+    return validateBodyIds(super.validateIds(seen), this.bodyNodes);
   }
 
   public override async run(
     options: NodeRunOptions
   ): Promise<NodeRunCompleted | NodeRunExited | NodeRunFailed> {
-    const { ctx, platform, emitter, signal } = options;
+    const { ctx, platform, emitter, signal, runId, instancePath } = options;
+    const enclosingPath = instancePath.slice(0, -1);
 
     const loopNeeds = selectDeclaredNeeds(ctx.needs, this.getDependencies());
 
@@ -122,6 +108,8 @@ export class LoopNode extends BaseNode<NodeRunCompleted | NodeRunExited | NodeRu
         platform,
         emitter,
         signal,
+        runId,
+        scopePath: [...enclosingPath, `${this.id}[${completedIterations}]`],
       });
 
       // A mid-iteration abort makes the just-returned result derive from cancelled body nodes, so
@@ -139,6 +127,7 @@ export class LoopNode extends BaseNode<NodeRunCompleted | NodeRunExited | NodeRu
           status: 'failed',
           error: new NodeError('Loop body failed', 'ENGINE_LOOP_BODY_FAILED', this.id, {
             nodeName: this.name,
+            cause: res.failure,
           }),
         };
       }

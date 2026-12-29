@@ -81,8 +81,11 @@ src/
   errors/                   # Typed app errors and error mapping
   utils/                    # Small shared helpers
 test/
-  unit/                     # Core logic + parsing behavior
-  integration/cli/          # Built CLI invocation tests (stdout/stderr/exit code)
+  unit/                     # Core logic + parsing behavior; no external processes or real I/O
+  integration/              # Anything touching a real external process, binary, or the filesystem
+    cli/                    # Built CLI invocation tests (stdout/stderr/exit code)
+    engine/                 # Engine behavior against real tooling (git, shells)
+    platform/               # Adapter tests against real provider SDKs
 ```
 
 ## Conventions

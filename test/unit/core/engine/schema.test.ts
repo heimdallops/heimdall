@@ -1,13 +1,18 @@
 import { describe, expect, it } from 'vitest';
+import type { ZodType } from 'zod';
 import { ZodError } from 'zod';
 
 import {
   ApprovalNodeSchema,
   BashNodeSchema,
+  ExitNodeSchema,
   InputDeclarationSchema,
   LoopNodeSchema,
   NodeSchema,
+  PromptNodeSchema,
+  SwitchNodeSchema,
   WorkflowDefinitionSchema,
+  WorktreeNodeSchema,
 } from '../../../../src/core/engine/schema.ts';
 
 const baseWorkflow = {
@@ -298,6 +303,222 @@ describe('BashNodeSchema', () => {
   });
 });
 
+describe('retries on a node that runs other nodes', () => {
+  it('rejects retries on a loop node, pointing the author at the nodes inside it', () => {
+    const result = LoopNodeSchema.safeParse({
+      id: 'l1',
+      retries: { max_attempts: 1 },
+      loop: { max_iterations: 1, nodes: [{ id: 's', bash: 'true' }] },
+    });
+
+    expect(result.success).toBe(false);
+    expect(result.error?.issues).toMatchObject([
+      {
+        path: ['retries'],
+        message: 'retries is not supported on a loop node; set retries on the nodes inside it',
+      },
+    ]);
+  });
+
+  it('rejects retries on a worktree node, pointing the author at the nodes inside it', () => {
+    const result = WorktreeNodeSchema.safeParse({
+      id: 'wt',
+      retries: { max_attempts: 1 },
+      worktree: { branch: 'feature/x', nodes: [{ id: 's', bash: 'true' }] },
+    });
+
+    expect(result.success).toBe(false);
+    expect(result.error?.issues).toMatchObject([
+      {
+        path: ['retries'],
+        message: 'retries is not supported on a worktree node; set retries on the nodes inside it',
+      },
+    ]);
+  });
+});
+
+it('rejects retries on a switch node, pointing the author at the nodes inside it', () => {
+  const result = SwitchNodeSchema.safeParse({
+    id: 'sw',
+    retries: { max_attempts: 1 },
+    switch: { cases: [{ id: 'a', case: 'true', nodes: [{ id: 's', bash: 'true' }] }] },
+  });
+
+  expect(result.success).toBe(false);
+  expect(result.error?.issues).toMatchObject([
+    {
+      path: ['retries'],
+      message: 'retries is not supported on a switch node; set retries on the nodes inside it',
+    },
+  ]);
+});
+
+describe('SwitchNodeSchema', () => {
+  const body = [{ id: 's', bash: 'true' }];
+  const caseEntry = (id: string, extra: object = {}): object => ({
+    id,
+    case: 'true',
+    nodes: body,
+    ...extra,
+  });
+  const parse = (sw: object): ReturnType<typeof SwitchNodeSchema.safeParse> =>
+    SwitchNodeSchema.safeParse({ id: 'sw', switch: sw });
+
+  it('accepts cases followed by a default entry, with a node-level output contract', () => {
+    const result = parse({
+      cases: [
+        caseEntry('a', { outputs: { v: '"x"' } }),
+        { default: true, nodes: body, outputs: { v: '"y"' } },
+      ],
+      outputs: { v: '"z"' },
+    });
+
+    expect(result.success).toBe(true);
+  });
+
+  it('accepts a switch with only a default entry', () => {
+    expect(parse({ cases: [{ default: true, nodes: body }] }).success).toBe(true);
+  });
+
+  const bothMessage = 'a switch entry is either a case or a default, not both';
+  const defaultIdMessage = "the default entry takes no id; its identity is 'default'";
+  const entryPath = ['switch', 'cases', 0];
+  it.each([
+    [
+      'an empty cases list',
+      { cases: [] },
+      [{ message: 'Too small: expected array to have >=1 items' }],
+    ],
+    ['no cases key', {}, [{ message: 'Invalid input: expected array, received undefined' }]],
+    [
+      'an entry with an empty body',
+      { cases: [caseEntry('a', { nodes: [] })] },
+      [{ message: 'Too small: expected array to have >=1 items' }],
+    ],
+    [
+      'an entry with no body',
+      { cases: [{ id: 'a', case: 'true' }] },
+      [{ code: 'invalid_type', path: [...entryPath, 'nodes'] }],
+    ],
+    [
+      'a case entry with no id',
+      { cases: [{ case: 'true', nodes: body }] },
+      [{ code: 'invalid_type', path: [...entryPath, 'id'] }],
+    ],
+    [
+      'a case entry with no expression',
+      { cases: [{ id: 'a', nodes: body }] },
+      [{ code: 'invalid_type', path: [...entryPath, 'case'] }],
+    ],
+    [
+      'a case entry that is also a default',
+      { cases: [caseEntry('a', { default: true })] },
+      [
+        { path: [...entryPath, 'id'], message: defaultIdMessage },
+        { path: [...entryPath, 'case'], message: bothMessage },
+      ],
+    ],
+    [
+      'a default entry that has an expression',
+      { cases: [{ default: true, case: 'true', nodes: body }] },
+      [{ path: [...entryPath, 'case'], message: bothMessage }],
+    ],
+    [
+      'a default entry that has an id',
+      { cases: [{ default: true, id: 'x', nodes: body }] },
+      [{ path: [...entryPath, 'id'], message: defaultIdMessage }],
+    ],
+    [
+      'default set to false',
+      { cases: [{ default: false, nodes: body }] },
+      [
+        {
+          path: [...entryPath, 'default'],
+          message: 'default must be true; omit it on a case entry',
+        },
+      ],
+    ],
+    [
+      'a case id reserved for the default entry',
+      { cases: [caseEntry('default')] },
+      [{ message: "case id 'default' is reserved for the default entry" }],
+    ],
+    [
+      'a case id that is not a valid identifier',
+      { cases: [caseEntry('not valid!')] },
+      [{ message: 'Node id must match ^[A-Za-z_][A-Za-z0-9_]*$' }],
+    ],
+  ])('rejects %s with the expected issues', (_label, sw, expectedIssues) => {
+    const result = parse(sw);
+
+    expect(result.success).toBe(false);
+    expect(result.error?.issues).toMatchObject(expectedIssues);
+    expect(result.error?.issues).toHaveLength(expectedIssues.length);
+  });
+
+  it('rejects a default entry that is not last, pointing at the entry', () => {
+    const result = parse({ cases: [{ default: true, nodes: body }, caseEntry('a')] });
+
+    expect(result.error?.issues).toMatchObject([
+      {
+        path: ['switch', 'cases', 0, 'default'],
+        message: 'a switch allows one default entry, and it must be the last entry',
+      },
+    ]);
+  });
+
+  it('rejects duplicate case ids, pointing at the repeated entry', () => {
+    const result = parse({ cases: [caseEntry('a'), caseEntry('a')] });
+
+    expect(result.error?.issues).toMatchObject([
+      { path: ['switch', 'cases', 1, 'id'], message: "Duplicate case id: 'a'" },
+    ]);
+  });
+
+  it('rejects an arm output key that is not in the node-level contract', () => {
+    const result = parse({
+      cases: [caseEntry('a', { outputs: { extra: '"x"' } })],
+      outputs: { v: '"z"' },
+    });
+
+    expect(result.error?.issues).toMatchObject([
+      {
+        path: ['switch', 'cases', 0, 'outputs', 'extra'],
+        message: "output 'extra' is not declared in the switch's outputs",
+      },
+    ]);
+  });
+
+  const undeclaredOutput = {
+    path: ['switch', 'cases', 0, 'outputs', 'v'],
+    message: "output 'v' is not declared in the switch's outputs",
+  };
+  it.each([
+    ['the contract is absent', {}],
+    ['the contract is empty', { outputs: {} }],
+  ])('rejects arm outputs when %s', (_label, contract) => {
+    const result = parse({ cases: [caseEntry('a', { outputs: { v: '"x"' } })], ...contract });
+
+    expect(result.error?.issues).toMatchObject([undeclaredOutput]);
+  });
+
+  it('rejects two default entries, pointing at the first', () => {
+    const result = parse({
+      cases: [
+        { default: true, nodes: body },
+        { default: true, nodes: body },
+      ],
+    });
+
+    expect(result.error?.issues).toMatchObject([
+      {
+        path: ['switch', 'cases', 0, 'default'],
+        message: 'a switch allows one default entry, and it must be the last entry',
+      },
+    ]);
+  });
+});
+
 describe('LoopNodeSchema', () => {
   const baseLoop = (loop: object): { id: string; loop: object } => ({
     id: 'loop1',
@@ -430,6 +651,97 @@ describe('LoopNodeSchema', () => {
   });
 });
 
+describe('outputs keys the expression sanitizer drops', () => {
+  const body = [{ id: 's', bash: 'true' }];
+  // JSON.parse yields an own __proto__ key, as the YAML loader does; an object literal would not.
+  const outputsWith = (key: string): Record<string, string> =>
+    JSON.parse(`{ "${key}": "\\"x\\"" }`) as Record<string, string>;
+
+  // Entry outputs must be declared in the switch's own outputs.
+  const contract = { result: '"x"' };
+  const blockedMessage = 'Output key must not be one of: __proto__, constructor, prototype';
+
+  interface Issue {
+    path: string;
+    message: string;
+  }
+  type Validate = (outputs: Record<string, string>) => { success: boolean; issues: Issue[] };
+
+  const toOutcome = (
+    result: { success: true } | { success: false; error: ZodError }
+  ): ReturnType<Validate> => ({
+    success: result.success,
+    issues: result.success
+      ? []
+      : result.error.issues.map((i) => ({ path: i.path.join('.'), message: i.message })),
+  });
+
+  const locations: [string, Validate, string][] = [
+    [
+      'a loop node',
+      (outputs): ReturnType<Validate> =>
+        toOutcome(
+          LoopNodeSchema.safeParse({ id: 'n', loop: { max_iterations: 1, nodes: body, outputs } })
+        ),
+      'loop.outputs',
+    ],
+    [
+      'a worktree node',
+      (outputs): ReturnType<Validate> =>
+        toOutcome(
+          WorktreeNodeSchema.safeParse({ id: 'n', worktree: { branch: 'b', nodes: body, outputs } })
+        ),
+      'worktree.outputs',
+    ],
+    [
+      'a switch node',
+      (outputs): ReturnType<Validate> =>
+        toOutcome(
+          SwitchNodeSchema.safeParse({
+            id: 'n',
+            switch: { cases: [{ default: true, nodes: body }], outputs },
+          })
+        ),
+      'switch.outputs',
+    ],
+    [
+      'a switch case entry',
+      (outputs): ReturnType<Validate> =>
+        toOutcome(
+          SwitchNodeSchema.safeParse({
+            id: 'n',
+            switch: { cases: [{ id: 'a', case: 'true', nodes: body, outputs }], outputs: contract },
+          })
+        ),
+      'switch.cases.0.outputs',
+    ],
+    [
+      'a switch default entry',
+      (outputs): ReturnType<Validate> =>
+        toOutcome(
+          SwitchNodeSchema.safeParse({
+            id: 'n',
+            switch: { cases: [{ default: true, nodes: body, outputs }], outputs: contract },
+          })
+        ),
+      'switch.cases.0.outputs',
+    ],
+  ];
+
+  describe.each(['__proto__', 'constructor', 'prototype'])('key %s', (key) => {
+    it.each(locations)('is rejected in the outputs of %s', (_name, validate, path) => {
+      const outcome = validate(outputsWith(key));
+
+      expect(outcome.success).toBe(false);
+      expect(outcome.issues).toContainEqual({ path: `${path}.${key}`, message: blockedMessage });
+    });
+  });
+
+  it.each(locations)('accepts an ordinary output key in the outputs of %s', (_name, validate) => {
+    expect(validate(contract)).toEqual({ success: true, issues: [] });
+  });
+});
+
 describe('ApprovalNodeSchema', () => {
   it('rejects an approval node missing approval.message', () => {
     const result = ApprovalNodeSchema.safeParse({ id: 'a1', approval: { exit_on_no: true } });
@@ -500,6 +812,166 @@ describe('InputDeclarationSchema', () => {
       const result = InputDeclarationSchema.safeParse({ type: 'boolean', default: 42 });
 
       expect(result.success).toBe(false);
+    });
+  });
+});
+
+describe('unknown keys', () => {
+  const body = [{ id: 's', bash: 'true' }];
+  const unrecognizedKey = (key: string, path: (string | number)[]): object => ({
+    code: 'unrecognized_keys',
+    keys: [key],
+    path,
+    message: `Unrecognized key: "${key}"`,
+  });
+
+  describe('are rejected, naming the key and its location', () => {
+    it.each<[string, ZodType, unknown, string, (string | number)[]]>([
+      [
+        'the workflow',
+        WorkflowDefinitionSchema,
+        { ...baseWorkflow, descripton: 'typo' },
+        'descripton',
+        [],
+      ],
+      ['a bash node', BashNodeSchema, { id: 'b', bash: 'true', enviroment: {} }, 'enviroment', []],
+      [
+        'an input declaration',
+        InputDeclarationSchema,
+        { type: 'string', required: true },
+        'required',
+        [],
+      ],
+      [
+        'a retries policy',
+        BashNodeSchema,
+        { id: 'b', bash: 'true', retries: { max_attempt: 3 } },
+        'max_attempt',
+        ['retries'],
+      ],
+      [
+        'an approval object',
+        ApprovalNodeSchema,
+        {
+          id: 'a',
+          approval: { message: 'ok?', exit_on_yes: true },
+        },
+        'exit_on_yes',
+        ['approval'],
+      ],
+      [
+        'an exit object',
+        ExitNodeSchema,
+        { id: 'e', exit: { reasons: 'because' } },
+        'reasons',
+        ['exit'],
+      ],
+      [
+        'a loop object',
+        LoopNodeSchema,
+        {
+          id: 'l',
+          loop: { max_iterations: 1, nodes: body, outptus: {} },
+        },
+        'outptus',
+        ['loop'],
+      ],
+      [
+        'a worktree object',
+        WorktreeNodeSchema,
+        {
+          id: 'w',
+          worktree: { branch: 'feature/x', nodes: body, cleanup_on_fail: true },
+        },
+        'cleanup_on_fail',
+        ['worktree'],
+      ],
+      [
+        'a switch object',
+        SwitchNodeSchema,
+        {
+          id: 'sw',
+          switch: { cases: [{ default: true, nodes: body }], fallthrough: true },
+        },
+        'fallthrough',
+        ['switch'],
+      ],
+      [
+        'a switch case entry',
+        SwitchNodeSchema,
+        {
+          id: 'sw',
+          switch: { cases: [{ id: 'a', case: 'true', nodes: body, fallthrough: true }] },
+        },
+        'fallthrough',
+        ['switch', 'cases', 0],
+      ],
+      [
+        'a switch default entry',
+        SwitchNodeSchema,
+        {
+          id: 'sw',
+          switch: { cases: [{ default: true, nodes: body, fallthrough: true }] },
+        },
+        'fallthrough',
+        ['switch', 'cases', 0],
+      ],
+    ])('on %s', (_label, schema, input, key, path) => {
+      const result = schema.safeParse(input);
+
+      expect(result.success).toBe(false);
+      expect(result.error?.issues).toMatchObject([unrecognizedKey(key, path)]);
+    });
+  });
+
+  describe('are still accepted where the shape is open', () => {
+    it('on the first-pass NodeSchema, preserving the key', () => {
+      const result = NodeSchema.safeParse({ id: 'n', anything: 1 });
+
+      expect(result.data).toEqual({ id: 'n', anything: 1 });
+    });
+
+    it.each<[string, ZodType, object, object]>([
+      [
+        'env',
+        BashNodeSchema,
+        { id: 'b', bash: 'true', env: { ANY_KEY: 'v' } },
+        { env: { ANY_KEY: 'v' } },
+      ],
+      [
+        'platform_options',
+        PromptNodeSchema,
+        { id: 'p', prompt: 'hi', platform_options: { anything: { nested: true } } },
+        { platform_options: { anything: { nested: true } } },
+      ],
+      [
+        'agentic output_format',
+        PromptNodeSchema,
+        { id: 'p', prompt: 'hi', output_format: { any_shape: 'object' } },
+        { output_format: { any_shape: 'object' } },
+      ],
+      [
+        'workflow vars',
+        WorkflowDefinitionSchema,
+        { ...baseWorkflow, vars: { any_var: 'x' } },
+        { vars: { any_var: 'x' } },
+      ],
+      [
+        'workflow inputs',
+        WorkflowDefinitionSchema,
+        { ...baseWorkflow, inputs: { any_input: { type: 'string' } } },
+        { inputs: { any_input: { type: 'string' } } },
+      ],
+      [
+        'a loop outputs map',
+        LoopNodeSchema,
+        { id: 'l', loop: { max_iterations: 1, nodes: body, outputs: { any_key: '"x"' } } },
+        { loop: { outputs: { any_key: '"x"' } } },
+      ],
+    ])('as arbitrary keys in %s', (_label, schema, input, expected) => {
+      const result = schema.safeParse(input);
+
+      expect(result.data).toMatchObject(expected);
     });
   });
 });

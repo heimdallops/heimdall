@@ -45,6 +45,8 @@ describe('BreakNode', () => {
 
       const result = await node.run({
         ctx: makeCtx(),
+        runId: 'run-1',
+        instancePath: ['node'],
         emitter,
         signal: new AbortController().signal,
       });

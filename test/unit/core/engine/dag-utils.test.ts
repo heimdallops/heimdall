@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 
 import {
   topologicalSort,
+  validateBody,
+  validateBodyIds,
   validateDependencyReferences,
   validateNodeIds,
   validateNoNodeTypes,
@@ -127,6 +129,118 @@ describe('validateDependencyReferences', () => {
     expect(() => {
       validateDependencyReferences(nodes);
     }).not.toThrow();
+  });
+});
+
+class ValidatingNode extends StubNode {
+  public validated = 0;
+
+  public override validate(): void {
+    this.validated += 1;
+  }
+}
+
+class RejectingNode extends StubNode {
+  public override validate(): void {
+    throw new EngineConfigError(`Node '${this.id}' is invalid`);
+  }
+}
+
+describe('validateBody', () => {
+  it('calls validate on every node in the list', () => {
+    const nodes = [new ValidatingNode({ id: 'A' }), new ValidatingNode({ id: 'B' })];
+
+    validateBody(nodes);
+
+    expect(nodes.map((node) => node.validated)).toEqual([1, 1]);
+  });
+
+  it('propagates the error a node throws from validate', () => {
+    expect(() => {
+      validateBody([new StubNode({ id: 'A' }), new RejectingNode({ id: 'B' })]);
+    }).toThrow("Node 'B' is invalid");
+  });
+
+  it('rejects a depends_on that points outside the list it validates', () => {
+    const first = [new StubNode({ id: 'A' })];
+    const second = [new StubNode({ id: 'B', depends_on: ['A'] })];
+
+    expect(() => {
+      validateBody(first);
+    }).not.toThrow();
+    expect(() => {
+      validateBody(second);
+    }).toThrow("Node 'B' has unknown depends_on reference: 'A'");
+  });
+
+  it('rejects a dependency cycle within the list', () => {
+    const nodes = [
+      new StubNode({ id: 'A', depends_on: ['B'] }),
+      new StubNode({ id: 'B', depends_on: ['A'] }),
+    ];
+
+    expect(() => {
+      validateBody(nodes);
+    }).toThrow(EngineConfigError);
+  });
+
+  it('does not call node validate when dependency references are invalid', () => {
+    const node = new ValidatingNode({ id: 'A', depends_on: ['ghost'] });
+
+    expect(() => {
+      validateBody([node]);
+    }).toThrow("unknown depends_on reference: 'ghost'");
+    expect(node.validated).toBe(0);
+  });
+});
+
+describe('validateBodyIds', () => {
+  it('returns the seen set extended with every node id', () => {
+    const result = validateBodyIds(new Set(['outer']), [
+      new StubNode({ id: 'A' }),
+      new StubNode({ id: 'B' }),
+    ]);
+
+    expect([...result].sort()).toEqual(['A', 'B', 'outer']);
+  });
+
+  it('returns the seen set unchanged for an empty list', () => {
+    expect([...validateBodyIds(new Set(['outer']), [])]).toEqual(['outer']);
+  });
+
+  it('rejects an id already claimed in the seen set', () => {
+    expect(() => {
+      validateBodyIds(new Set(['A']), [new StubNode({ id: 'A' })]);
+    }).toThrow("Duplicate node id: 'A'");
+  });
+
+  it('rejects a duplicate id within the list', () => {
+    expect(() => {
+      validateBodyIds(new Set(), [new StubNode({ id: 'A' }), new StubNode({ id: 'A' })]);
+    }).toThrow("Duplicate node id: 'A'");
+  });
+
+  it('rejects a reserved id', () => {
+    const reserved = 'loop';
+
+    expect(() => {
+      validateBodyIds(new Set(), [new StubNode({ id: reserved })]);
+    }).toThrow(`Node id '${reserved}' is reserved`);
+  });
+
+  it('rejects an id repeated across two lists when the set is threaded through both', () => {
+    const afterFirst = validateBodyIds(new Set(), [new StubNode({ id: 'A' })]);
+
+    expect(() => {
+      validateBodyIds(afterFirst, [new StubNode({ id: 'A' })]);
+    }).toThrow("Duplicate node id: 'A'");
+  });
+
+  it('accepts distinct ids across two lists and returns the union', () => {
+    const afterFirst = validateBodyIds(new Set(), [new StubNode({ id: 'A' })]);
+    const afterSecond = validateBodyIds(afterFirst, [new StubNode({ id: 'B' })]);
+
+    expect([...afterSecond].sort()).toEqual(['A', 'B']);
   });
 });
 

@@ -21,12 +21,17 @@ export interface SchedulerOptions {
   // External cancellation signal (e.g. a LoopNode's attempt signal). When it fires, the scheduler
   // stops dispatching, drains in-flight nodes through the grace period, and aborts node runs.
   signal?: AbortSignal | undefined;
+  runId: string;
+  // Instance path segments of the scoped nodes enclosing this node list; empty at the top level.
+  scopePath: readonly string[];
 }
 
 export interface SchedulerResult {
   outcome: 'completed' | 'exited' | 'broke';
   success: boolean;
   exitReason?: string | undefined;
+  // First node failure to settle; later sibling failures surface only through node_failed.
+  failure?: NodeError | undefined;
   // Accumulated results of completed nodes, keyed by node id.
   nodeResults: ReadonlyMap<string, NodeResult>;
 }
@@ -37,7 +42,7 @@ const RETRY_DEFAULTS = {
   max_delay_ms: 30000,
 } as const;
 
-// Bounds the wait for in-flight nodes to honor an abort after exit/break, so a node that ignores its signal can't hang the scheduler forever.
+// Bounds the wait for an aborted node run to stop, so one that ignores its signal can't hang the scheduler.
 const CANCELLATION_GRACE_MS = 5 * 60 * 1000;
 
 // Resolves after ms, or immediately if the signal fires — avoids blocking shutdown during backoff.
@@ -71,58 +76,104 @@ const computeRetryDelay = (attempt: number, initialDelayMs: number, maxDelayMs: 
   return Math.min(maxDelayMs, jittered);
 };
 
-const runWithTimeout = (
+interface AttemptOutcome {
+  result: NodeRunResult;
+  // Resolves true once the run has stopped, or false if it was abandoned while still working.
+  stopped: Promise<boolean>;
+}
+
+const waitForStop = async (
+  runPromise: Promise<NodeRunResult>,
+  drainOverSignal: AbortSignal
+): Promise<boolean> => {
+  const settled = runPromise.then(
+    () => true,
+    () => true
+  );
+
+  const graceController = new AbortController();
+  const stopped = await Promise.race([
+    settled,
+    sleep(CANCELLATION_GRACE_MS, AbortSignal.any([graceController.signal, drainOverSignal])).then(
+      () => false
+    ),
+  ]);
+  graceController.abort();
+
+  return stopped;
+};
+
+const runWithTimeout = async (
   runPromise: Promise<NodeRunResult>,
   timeoutMs: number | undefined,
   node: BaseNode,
-  attemptController: AbortController
-): Promise<NodeRunResult> => {
+  attemptController: AbortController,
+  drainOverSignal: AbortSignal
+): Promise<AttemptOutcome> => {
   if (timeoutMs === undefined || timeoutMs <= 0) {
-    return runPromise;
+    return { result: await runPromise, stopped: Promise.resolve(true) };
   }
 
   // timer is assigned synchronously inside the Promise executor, before .finally() ever runs.
   let timer: ReturnType<typeof setTimeout>;
-  const timeout = new Promise<never>((_, reject) => {
+  const timeout = new Promise<'timed_out'>((resolve) => {
     timer = setTimeout(() => {
+      // Resolve before aborting: a run that settles synchronously on abort must not win the race.
+      resolve('timed_out');
       // Abort only this attempt so the underlying node can stop its work.
       attemptController.abort();
-      reject(
-        new NodeError(`Node timed out after ${timeoutMs}ms`, 'ENGINE_NODE_TIMEOUT', node.id, {
-          nodeName: node.name,
-        })
-      );
     }, timeoutMs);
   });
 
-  return Promise.race([runPromise, timeout]).finally(() => {
+  const winner = await Promise.race([runPromise, timeout]).finally(() => {
     clearTimeout(timer);
   });
+
+  if (winner !== 'timed_out') {
+    return { result: winner, stopped: Promise.resolve(true) };
+  }
+
+  const error = new NodeError(
+    `Node timed out after ${timeoutMs}ms`,
+    'ENGINE_NODE_TIMEOUT',
+    node.id,
+    { nodeName: node.name }
+  );
+
+  return { result: { status: 'failed', error }, stopped: waitForStop(runPromise, drainOverSignal) };
 };
 
 const runWithRetry = async (
   node: BaseNode,
   schedulerSignal: AbortSignal,
+  drainOverSignal: AbortSignal,
   buildOptions: (signal: AbortSignal) => Parameters<BaseNode['run']>[0]
-): Promise<NodeRunResult> => {
+): Promise<AttemptOutcome> => {
   const maxAttempts = node.retries?.max_attempts ?? RETRY_DEFAULTS.max_attempts;
   const initialDelayMs = node.retries?.initial_delay_ms ?? RETRY_DEFAULTS.initial_delay_ms;
   const maxDelayMs = node.retries?.max_delay_ms ?? RETRY_DEFAULTS.max_delay_ms;
+  const retrySignal = AbortSignal.any([schedulerSignal, drainOverSignal]);
 
   let lastError: unknown;
+  let stopped = Promise.resolve(true);
 
   // attempt 0 is the initial try; attempts 1..maxAttempts are retries
   for (let attempt = 0; attempt <= maxAttempts; attempt++) {
     if (attempt > 0) {
-      if (schedulerSignal.aborted) {
+      // An abandoned run may still be working, so a retry would overlap it.
+      if (!(await stopped)) {
+        break;
+      }
+
+      if (retrySignal.aborted) {
         break;
       }
 
       const waitMs = computeRetryDelay(attempt, initialDelayMs, maxDelayMs);
-      await sleep(waitMs, schedulerSignal);
+      await sleep(waitMs, retrySignal);
 
       // Re-check after the (possibly early-woken) sleep.
-      if (schedulerSignal.aborted) {
+      if (retrySignal.aborted) {
         break;
       }
     }
@@ -132,24 +183,26 @@ const runWithRetry = async (
     const attemptSignal = AbortSignal.any([schedulerSignal, attemptController.signal]);
 
     try {
-      const result = await runWithTimeout(
+      const outcome = await runWithTimeout(
         node.run(buildOptions(attemptSignal)),
         node.timeout,
         node,
-        attemptController
+        attemptController,
+        drainOverSignal
       );
 
-      if (result.status !== 'failed') {
-        return result;
+      if (outcome.result.status !== 'failed') {
+        return outcome;
       }
 
-      lastError = result.error;
+      lastError = outcome.result.error;
+      ({ stopped } = outcome);
     } catch (err) {
       lastError = err;
     }
   }
 
-  return { status: 'failed', error: lastError };
+  return { result: { status: 'failed', error: lastError }, stopped };
 };
 
 export const runScheduler = async (
@@ -157,7 +210,7 @@ export const runScheduler = async (
   ctx: ExecutionContext,
   options: SchedulerOptions
 ): Promise<SchedulerResult> => {
-  const { platform, emitter } = options;
+  const { platform, emitter, runId, scopePath } = options;
   const externalSignal = options.signal;
 
   // Mutable needs map — shared by reference across all concurrent dispatches so nodes always see the latest completed results
@@ -167,13 +220,20 @@ export const runScheduler = async (
     nodes.map((node) => [node.id, { node, status: 'pending' }])
   );
 
-  let hasFailure = false;
+  let failure: NodeError | undefined;
   let exitResult: { reason?: string | undefined; failure: boolean } | undefined;
   let broke = false;
   let pendingCount = nodes.length;
 
   const inFlightSet = new Set<Promise<void>>();
   const controller = new AbortController();
+
+  // Fires on every exit, including throws: ends pending grace waits and retry backoffs, and abandons runs still stopping, so no retry starts.
+  const drainOver = new AbortController();
+  using cleanup = new DisposableStack();
+  cleanup.defer(() => {
+    drainOver.abort();
+  });
 
   // Node runs abort when EITHER the scheduler's internal control-flow signal (exit/break) or the
   // external cancellation signal fires.
@@ -207,11 +267,13 @@ export const runScheduler = async (
       platform,
       emitter,
       signal,
+      runId,
+      instancePath: [...scopePath, node.id],
     });
 
-    const promise = runWithRetry(node, nodeRunSignal, buildOptions).then((result) => {
-      // Once a control-flow signal (exit/break) is recorded or this node was cancelled, discard the settlement
-      if (exitResult || broke || entry.status === 'cancelled') {
+    const settle = (result: NodeRunResult): void => {
+      // Discard settlements after exit/break, after this node's cancellation, or once the scheduler has returned or thrown.
+      if (exitResult || broke || entry.status === 'cancelled' || drainOver.signal.aborted) {
         return;
       }
 
@@ -222,7 +284,9 @@ export const runScheduler = async (
 
           cancelInFlight();
 
-          emitter.emit('workflow_exited', { reason: result.reason, failure: result.failure });
+          if (scopePath.length === 0) {
+            emitter.emit('workflow_exited', { reason: result.reason, failure: result.failure });
+          }
 
           return;
 
@@ -247,19 +311,27 @@ export const runScheduler = async (
 
           return;
 
-        case 'failed':
-          entry.status = 'failed';
-          hasFailure = true;
-          emitter.emit('node_failed', {
-            nodeId: node.id,
-            nodeName: node.displayName(),
-            error: new NodeError('Node failed', 'ENGINE_NODE_FAILED', node.id, {
-              nodeName: node.name,
-              cause: result.error,
-            }),
+        case 'failed': {
+          const error = new NodeError('Node failed', 'ENGINE_NODE_FAILED', node.id, {
+            nodeName: node.name,
+            cause: result.error,
           });
+
+          entry.status = 'failed';
+          failure ??= error;
+          emitter.emit('node_failed', { nodeId: node.id, nodeName: node.displayName(), error });
+        }
       }
-    });
+    };
+
+    const promise = runWithRetry(node, nodeRunSignal, drainOver.signal, buildOptions).then(
+      async ({ result, stopped }) => {
+        settle(result);
+
+        // The node is settled, but its promise stays in inFlightSet until the run stops or is abandoned.
+        await stopped;
+      }
+    );
 
     const tracked = promise.finally(() => inFlightSet.delete(tracked));
     inFlightSet.add(tracked);
@@ -269,7 +341,7 @@ export const runScheduler = async (
     // A skip can unblock dependents, so re-scan after any progress instead of recursing.
     let progressed: boolean;
     do {
-      if (exitResult || broke || hasFailure || externalSignal?.aborted) {
+      if (exitResult || broke || failure || externalSignal?.aborted) {
         return;
       }
 
@@ -277,7 +349,7 @@ export const runScheduler = async (
 
       for (const entry of state.values()) {
         // Re-check halt guards before each decision so a failure mid-scan stops peers too.
-        if (exitResult || broke || hasFailure || externalSignal?.aborted) {
+        if (exitResult || broke || failure || externalSignal?.aborted) {
           return;
         }
 
@@ -321,18 +393,20 @@ export const runScheduler = async (
           shouldRun = entry.node.evaluateIf(buildCtx());
         } catch (err) {
           // The original diagnostic (e.g. NodeError from evaluateIf) is preserved as cause.
+          const error = new NodeError(
+            'Failed to evaluate if expression',
+            'ENGINE_NODE_IF_ERROR',
+            entry.node.id,
+            { nodeName: entry.node.name, cause: err }
+          );
+
           entry.status = 'failed';
           pendingCount--;
-          hasFailure = true;
+          failure ??= error;
           emitter.emit('node_failed', {
             nodeId: entry.node.id,
             nodeName: entry.node.displayName(),
-            error: new NodeError(
-              'Failed to evaluate if expression',
-              'ENGINE_NODE_IF_ERROR',
-              entry.node.id,
-              { nodeName: entry.node.name, cause: err }
-            ),
+            error,
           });
 
           return;
@@ -364,7 +438,7 @@ export const runScheduler = async (
   ) {
     if (inFlightSet.size === 0) {
       // A failure halted dispatch, leaving pending nodes undispatched; anything else means the graph is deadlocked.
-      if (hasFailure) {
+      if (failure) {
         break;
       }
 
@@ -386,8 +460,7 @@ export const runScheduler = async (
 
   // Exit/break/external-abort drains all in-flight nodes at once, bounded by a single grace period so a node that ignores its abort can't hang the scheduler forever.
   if ((exitResult || broke || externalSignal?.aborted) && inFlightSet.size > 0) {
-    const graceController = new AbortController();
-    const graceTimeout = sleep(CANCELLATION_GRACE_MS, graceController.signal).then(
+    const graceTimeout = sleep(CANCELLATION_GRACE_MS, drainOver.signal).then(
       () => 'grace' as const
     );
 
@@ -402,23 +475,21 @@ export const runScheduler = async (
         promise.catch(() => undefined);
       }
     }
-
-    // Clear the grace timer so a fast drain doesn't leave a 5-minute timeout keeping the process alive.
-    graceController.abort();
   }
 
   if (exitResult) {
     return {
       outcome: 'exited',
-      success: !exitResult.failure && !hasFailure,
+      success: !exitResult.failure && !failure,
       exitReason: exitResult.reason,
+      failure,
       nodeResults: new Map(needs),
     };
   }
 
   if (broke) {
-    return { outcome: 'broke', success: !hasFailure, nodeResults: new Map(needs) };
+    return { outcome: 'broke', success: !failure, failure, nodeResults: new Map(needs) };
   }
 
-  return { outcome: 'completed', success: !hasFailure, nodeResults: new Map(needs) };
+  return { outcome: 'completed', success: !failure, failure, nodeResults: new Map(needs) };
 };

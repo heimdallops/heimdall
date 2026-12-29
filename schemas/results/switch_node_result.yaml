@@ -1,0 +1,38 @@
+$schema: 'https://json-schema.org/draft/2020-12/schema'
+description: >-
+  Output of a switch_node. A downstream node that declares this one reads it as
+  `self.needs.<switch_id>.<property>` — see `schemas/expression_context.yaml`.
+type: object
+properties:
+  matched:
+    type: boolean
+    title: Whether an entry ran
+    description: True when a case or the default entry was selected.
+  case:
+    type: string
+    title: Id of the entry that ran
+    description: >-
+      The case's id, or `default` for the default entry. Absent when matched is false, so guard
+      a reference to it with `has()` or on matched.
+  output:
+    type: object
+    title: Resolved values declared in the switch's outputs map
+    description: >-
+      Holds exactly the keys declared under the switch's outputs, whether or not an entry ran.
+      Each value comes from the entry that ran when it sets that key, and from the key's default
+      otherwise.
+    additionalProperties: true
+required:
+  - matched
+  - output
+if:
+  properties:
+    matched:
+      const: true
+then:
+  required:
+    - case
+else:
+  not:
+    required:
+      - case

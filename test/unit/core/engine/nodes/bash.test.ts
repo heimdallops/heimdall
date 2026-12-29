@@ -31,7 +31,13 @@ const emitter = createEngineEmitter();
 const makeNode = (raw: Record<string, unknown>): BashNode => BashNode.parse(raw);
 
 const run = (node: BashNode, ctx: ExecutionContext = makeCtx()): Promise<NodeRunResult> =>
-  node.run({ ctx, emitter, signal: new AbortController().signal });
+  node.run({
+    ctx,
+    emitter,
+    runId: 'run-1',
+    instancePath: [node.id],
+    signal: new AbortController().signal,
+  });
 
 const catchRejection = async (promise: Promise<unknown>): Promise<unknown> => {
   try {
@@ -460,6 +466,8 @@ describe('BashNode', () => {
 
       const result = await node.run({
         ctx: makeCtx(),
+        runId: 'run-1',
+        instancePath: ['node'],
         emitter,
         signal: abortedSignal,
       });
@@ -476,6 +484,8 @@ describe('BashNode', () => {
       // Abort immediately after calling run — execa cancels via cancelSignal before sleep finishes
       const runPromise = node.run({
         ctx: makeCtx(),
+        runId: 'run-1',
+        instancePath: ['node'],
         emitter,
         signal: controller.signal,
       });

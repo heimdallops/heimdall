@@ -6,13 +6,10 @@ AI agents are powerful, but the process around them is often implicit. Planning 
 
 Heimdall makes that process explicit. User-defined workflows describe the phases, gates, feedback loops, artifacts, and completion criteria that guide agentic work. Agents provide the intelligence; Heimdall owns the structure.
 
-Each run executes in an isolated git worktree, so teams can run fixes and implementation tasks in parallel without mixing changes.
-
 ## Why Heimdall?
 
 - **Deterministic structure** - YAML workflows define phases, gates, and artifacts.
 - **First-class feedback loops** - Review, validation, correction, and retry paths are part of the workflow model.
-- **Isolated execution** - Runs use separate git worktrees so parallel fixes can proceed without conflicts.
 - **PR-ready workflows** - Teams can model paths from ticket or issue intake through implementation, validation, review, and PR creation.
 - **Complex process modeling** - Heimdall is built for workflows with branching, iteration, and explicit handoffs, not just linear agent prompts.
 
@@ -21,6 +18,14 @@ Each run executes in an isolated git worktree, so teams can run fixes and implem
 Heimdall ships as a self-contained binary for macOS (Apple silicon and Intel), Linux (x64 and arm64), and Windows (x64) — no Node.js required.
 
 Agent nodes run through [Claude Code](https://github.com/anthropics/claude-code), so the binary needs Claude Code installed and `claude` on your `PATH`. To use a `claude` that isn't on `PATH`, set `claudeCodeExecutable` in your heimdall config file or the `HEIMDALL_CLAUDE_CODE_EXECUTABLE` environment variable to its path. The npm package bundles its own Claude Code and doesn't need this.
+
+### Requirements
+
+Heimdall has no external dependencies. Some optional features require additional tools on your `PATH`.
+
+#### Worktree isolation
+
+- `git` >= 2.36
 
 ### Homebrew (macOS)
 
