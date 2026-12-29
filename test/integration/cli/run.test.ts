@@ -504,7 +504,8 @@ nodes:
     it.each(['SIGINT', 'SIGTERM'] as const)(
       'reports the run as cancelled and exits 2 on the first %s',
       async (first) => {
-        const started = await startRun((ready) => `touch '${ready}'; sleep 30`);
+        // macOS bash forks the last command; an orphaned sleep would hold the output pipes open.
+        const started = await startRun((ready) => `touch '${ready}'; exec sleep 30`);
 
         started.send(first);
         const result = await started.result;
@@ -605,13 +606,29 @@ nodes:
         const started = await startRun(unstoppableScript, { entryPath: npmEntryPath });
 
         started.send('SIGINT');
-        started.send('SIGTERM');
-        // Lets both be delivered, so the third is not merged with a pending one.
+        // Lets each be delivered, so the next is not merged with it.
+        await delay(20);
+        started.send('SIGINT');
         await delay(20);
         started.send('SIGINT');
         const [exitCode] = await started.exited;
 
         expect(exitCode).toBe(130);
+      });
+
+      it('force quits on a different second signal inside the repeat window', async () => {
+        const started = await startRun(unstoppableScript, { entryPath: npmEntryPath });
+
+        started.send('SIGINT');
+        await delay(20);
+        started.send('SIGTERM');
+        const [exitCode] = await started.exited;
+        // The orphaned node holds the output pipes open until readyPath is removed.
+        await rm(started.readyPath);
+        const result = await started.result;
+
+        expect(exitCode).toBe(143);
+        expect(result.stderr).toContain('Force quit: cleanup was skipped.');
       });
     });
   });

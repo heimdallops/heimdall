@@ -3,17 +3,18 @@ import type { CliContext } from '../context.ts';
 
 let repeatSignalGraceMs = 0;
 
-/** Sets how long after the first signal a single repeat is ignored; 0 ignores none. */
+/** Sets how long after the first signal a single repeat of it is ignored; 0 ignores none. */
 export const setRepeatSignalGrace = (graceMs: number): void => {
   repeatSignalGraceMs = graceMs;
 };
 
-/** A repeat signal exits the process without waiting for `run` to settle, except for one within the repeat-signal grace. */
+/** A second signal exits the process without waiting for `run` to settle, except for one repeat of the first within the repeat-signal grace. */
 export const withSignalHandling = async <T>(
   context: CliContext,
   run: (signal: AbortSignal) => T | Promise<T>
 ): Promise<T> => {
   const controller = new AbortController();
+  let firstSignal: NodeJS.Signals | undefined;
   let firstSignalAt = 0;
   let repeatIgnored = false;
 
@@ -25,7 +26,11 @@ export const withSignalHandling = async <T>(
 
   const onSignal = (signal: NodeJS.Signals): void => {
     if (controller.signal.aborted) {
-      if (!repeatIgnored && performance.now() - firstSignalAt < repeatSignalGraceMs) {
+      if (
+        !repeatIgnored &&
+        signal === firstSignal &&
+        performance.now() - firstSignalAt < repeatSignalGraceMs
+      ) {
         repeatIgnored = true;
 
         return;
@@ -35,6 +40,7 @@ export const withSignalHandling = async <T>(
       process.exit(signal === 'SIGINT' ? EXIT_CODE.SIGINT : EXIT_CODE.SIGTERM);
     }
 
+    firstSignal = signal;
     firstSignalAt = performance.now();
     context.stdout.on('error', ignoreBrokenPipe);
     context.stderr.on('error', ignoreBrokenPipe);
