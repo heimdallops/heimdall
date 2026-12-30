@@ -37,6 +37,7 @@ const run = (node: BashNode, ctx: ExecutionContext = makeCtx()): Promise<NodeRun
     runId: 'run-1',
     instancePath: [node.id],
     signal: new AbortController().signal,
+    registerCleanup: () => undefined,
   });
 
 const catchRejection = async (promise: Promise<unknown>): Promise<unknown> => {
@@ -470,6 +471,7 @@ describe('BashNode', () => {
         instancePath: ['node'],
         emitter,
         signal: abortedSignal,
+        registerCleanup: () => undefined,
       });
 
       expect(result.status).toBe('failed');
@@ -488,6 +490,7 @@ describe('BashNode', () => {
         instancePath: ['node'],
         emitter,
         signal: controller.signal,
+        registerCleanup: () => undefined,
       });
 
       controller.abort();

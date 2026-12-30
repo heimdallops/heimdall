@@ -49,6 +49,7 @@ describe('BreakNode', () => {
         instancePath: ['node'],
         emitter,
         signal: new AbortController().signal,
+        registerCleanup: () => undefined,
       });
 
       expect(result).toEqual({ status: 'break' });

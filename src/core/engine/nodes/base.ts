@@ -121,6 +121,9 @@ export interface ExecutionContext {
   readonly scopes: ScopeChain;
 }
 
+/** A throw fails an otherwise successful attempt; `extendState` merges fields over a completed run's result. */
+export type NodeCleanup = (extendState: (fields: NodeResult) => void) => Promise<void>;
+
 export interface NodeRunOptions {
   ctx: ExecutionContext;
   platform?: PlatformRuntime | undefined;
@@ -130,6 +133,8 @@ export interface NodeRunOptions {
   runId: string;
   // Enclosing scoped nodes outermost first, then this node: `id`, or `id[iteration]` for a loop.
   instancePath: readonly string[];
+  /** Runs `cleanup` after this attempt's run stops or is abandoned, last registered first. Calling this after the run has returned or cleanup has begun throws. */
+  registerCleanup: (cleanup: NodeCleanup) => void;
 }
 
 export interface BaseNodeData {

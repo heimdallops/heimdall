@@ -47,6 +47,7 @@ describe('ExitNode', () => {
         instancePath: ['node'],
         emitter,
         signal: new AbortController().signal,
+        registerCleanup: () => undefined,
       });
 
       expect(result.failure).toBe(false);
@@ -72,6 +73,7 @@ describe('ExitNode', () => {
         instancePath: ['node'],
         emitter,
         signal: new AbortController().signal,
+        registerCleanup: () => undefined,
       });
 
       expect(result).toEqual({ status: 'exited', reason: 'done', failure: false });
@@ -87,6 +89,7 @@ describe('ExitNode', () => {
         instancePath: ['node'],
         emitter,
         signal: new AbortController().signal,
+        registerCleanup: () => undefined,
       });
 
       expect(result).toEqual({ status: 'exited', reason: 'fatal', failure: true });
@@ -102,6 +105,7 @@ describe('ExitNode', () => {
         instancePath: ['node'],
         emitter,
         signal: new AbortController().signal,
+        registerCleanup: () => undefined,
       });
 
       expect(result).toEqual({ status: 'exited', failure: false });

@@ -45,6 +45,7 @@ const run = (
     ctx: makeCtx(inputs),
     emitter: createEngineEmitter(),
     signal: new AbortController().signal,
+    registerCleanup: () => undefined,
     runId: 'run-1',
     instancePath: ['wt'],
   });
@@ -261,6 +262,7 @@ describe('WorktreeNode', () => {
         ctx: makeCtx(),
         emitter,
         signal: AbortSignal.abort(),
+        registerCleanup: () => undefined,
         runId: 'run-1',
         instancePath: ['wt'],
       });
@@ -311,6 +313,7 @@ describe('WorktreeNode', () => {
         ctx: makeCtx(),
         emitter,
         signal: new AbortController().signal,
+        registerCleanup: () => undefined,
         runId: 'run-1',
         instancePath: ['wt'],
       });
