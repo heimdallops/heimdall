@@ -27,8 +27,8 @@ import { heimdallDataDir } from './data-dir.ts';
 import type { EngineEmitter } from './emitter.ts';
 import { createEngineEmitter } from './emitter.ts';
 import { EngineConfigError, EngineError, EngineValidationError } from './errors.ts';
-import type { WorkflowEvents } from './event-publisher.ts';
-import { createEventPublisher } from './event-publisher.ts';
+import type { WorkflowEvents } from './event-translator.ts';
+import { createEventTranslator } from './event-translator.ts';
 import type { AdapterFactory, BaseNode, ExecutionContext } from './nodes/base.ts';
 import { BreakNode } from './nodes/break.ts';
 import { nodeRegistry } from './nodes/registry.ts';
@@ -80,7 +80,7 @@ const coerceDeclaredInteger = (
 export class Workflow {
   private readonly definition: WorkflowDefinition;
   private readonly sortedNodes: BaseNode[];
-  private readonly publisher = createEventPublisher();
+  private readonly translator = createEventTranslator();
 
   private started = false;
 
@@ -114,7 +114,7 @@ export class Workflow {
 
   /** The run's events. Subscribe before calling {@link Workflow.run}. */
   public get events(): WorkflowEvents {
-    return this.publisher;
+    return this.translator;
   }
 
   /**
@@ -149,7 +149,7 @@ export class Workflow {
     let result: WorkflowResult | undefined;
     let error: unknown;
 
-    this.publisher.attach(emitter, runId);
+    this.translator.attach(emitter, runId);
 
     try {
       emitter.emit('workflow_started', {

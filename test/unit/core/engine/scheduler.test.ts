@@ -26,6 +26,7 @@ import type { SchedulerOptions } from '../../../../src/core/engine/scheduler.ts'
 import { runScheduler } from '../../../../src/core/engine/scheduler.ts';
 
 class StubNode extends BaseNode {
+  public override readonly type = 'stub';
   public readonly capturedOptions: NodeRunOptions[] = [];
   private readonly result: NodeRunResult;
 
@@ -47,6 +48,7 @@ class StubNode extends BaseNode {
 
 /** A node whose run() result is controlled externally via resolve/reject handles; captures the signal passed to run(). */
 class DeferredNode extends BaseNode {
+  public override readonly type = 'stub';
   private resolveRun!: (result: NodeRunResult) => void;
   private rejectRun!: (err: unknown) => void;
   public readonly started: Promise<void>;
@@ -83,6 +85,7 @@ class DeferredNode extends BaseNode {
 
 /** A node that returns a preset sequence of results across successive run() calls (last result repeats once exhausted). */
 class SequencedNode extends BaseNode {
+  public override readonly type = 'stub';
   private index = 0;
   private readonly results: NodeRunResult[];
 
@@ -182,6 +185,7 @@ describe('runScheduler', () => {
 
       const completedResult: NodeRunResult = { status: 'completed', result: { value: 'a' } };
       const nodeA = new (class extends BaseNode {
+        public override readonly type = 'stub';
         public run(_options: NodeRunOptions): Promise<NodeRunResult> {
           order.push('A:start');
 
@@ -194,6 +198,7 @@ describe('runScheduler', () => {
       })({ id: 'nodeA' });
 
       const nodeB = new (class extends BaseNode {
+        public override readonly type = 'stub';
         public run(_options: NodeRunOptions): Promise<NodeRunResult> {
           order.push('B:start');
 
@@ -447,6 +452,7 @@ describe('runScheduler', () => {
       const nodeA = new StubNode({ id: 'nodeA' }, { status: 'completed', result: { out: 42 } });
 
       const nodeB = new (class extends BaseNode {
+        public override readonly type = 'stub';
         public run(opts: NodeRunOptions): Promise<NodeRunResult> {
           for (const [k, v] of opts.ctx.needs.entries()) {
             capturedNeeds.set(k, v);
@@ -465,6 +471,7 @@ describe('runScheduler', () => {
       const capturedInputs: Record<string, unknown>[] = [];
 
       const node = new (class extends BaseNode {
+        public override readonly type = 'stub';
         public run(opts: NodeRunOptions): Promise<NodeRunResult> {
           capturedInputs.push(opts.ctx.inputs);
 
@@ -482,6 +489,7 @@ describe('runScheduler', () => {
       const capturedVars: Record<string, unknown>[] = [];
 
       const node = new (class extends BaseNode {
+        public override readonly type = 'stub';
         public run(opts: NodeRunOptions): Promise<NodeRunResult> {
           capturedVars.push(opts.ctx.vars);
 
@@ -500,6 +508,7 @@ describe('runScheduler', () => {
 
       const makeRecordingNode = (id: string, deps?: string[]): BaseNode =>
         new (class extends BaseNode {
+          public override readonly type = 'stub';
           public run(opts: NodeRunOptions): Promise<NodeRunResult> {
             seenHeimdall.push(opts.ctx.heimdall);
 
@@ -535,6 +544,7 @@ describe('runScheduler', () => {
 
       const capturedNeeds = new Map<string, unknown>();
       const node = new (class extends BaseNode {
+        public override readonly type = 'stub';
         public run(opts: NodeRunOptions): Promise<NodeRunResult> {
           for (const [k, v] of opts.ctx.needs.entries()) {
             capturedNeeds.set(k, v);
@@ -1108,6 +1118,7 @@ describe('runScheduler', () => {
       const paths: (readonly string[])[] = [];
 
       class FlakyNode extends BaseNode {
+        public override readonly type = 'stub';
         public run(nodeOptions: NodeRunOptions): Promise<NodeRunResult> {
           paths.push(nodeOptions.instancePath);
           attempts += 1;
@@ -1244,10 +1255,7 @@ describe('runScheduler', () => {
   describe('event identity', () => {
     it('carries type, path and the attempt number, starting once per attempt', async () => {
       vi.useFakeTimers();
-      class TypedNode extends SequencedNode {
-        public static override readonly type = 'stub';
-      }
-      const node = new TypedNode({ id: 'flaky', name: 'Flaky', retries: { max_attempts: 1 } }, [
+      const node = new SequencedNode({ id: 'flaky', name: 'Flaky', retries: { max_attempts: 1 } }, [
         { status: 'failed', error: new Error('first') },
         { status: 'completed', result: {} },
       ]);
@@ -1483,6 +1491,7 @@ describe('runScheduler', () => {
 
       let attempt = 0;
       const node = new (class extends BaseNode {
+        public override readonly type = 'stub';
         public run(runOptions: NodeRunOptions): Promise<NodeRunResult> {
           attempt += 1;
           if (attempt === 1) {
@@ -1699,6 +1708,7 @@ describe('runScheduler', () => {
     ])('starts the next attempt only after the timed-out attempt %s', async (_, stop) => {
       const attempts: Attempt[] = [];
       const node = new (class extends BaseNode {
+        public override readonly type = 'stub';
         public run(_options: NodeRunOptions): Promise<NodeRunResult> {
           return new Promise<NodeRunResult>((resolve, reject) => {
             attempts.push({ resolve, reject });

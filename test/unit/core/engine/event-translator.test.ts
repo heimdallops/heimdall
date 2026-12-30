@@ -2,8 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { EngineEmitter } from '../../../../src/core/engine/emitter.ts';
 import { createEngineEmitter } from '../../../../src/core/engine/emitter.ts';
-import type { EventPublisher } from '../../../../src/core/engine/event-publisher.ts';
-import { createEventPublisher } from '../../../../src/core/engine/event-publisher.ts';
+import type { EventTranslator } from '../../../../src/core/engine/event-translator.ts';
+import { createEventTranslator } from '../../../../src/core/engine/event-translator.ts';
 import type { HeimdallEvent } from '../../../../src/core/engine/events.ts';
 
 const identity = {
@@ -17,19 +17,19 @@ const node = { id: 'build', name: 'Build', type: 'bash', path: ['lp[0]', 'build'
 
 const setup = (): {
   emitter: EngineEmitter;
-  publisher: EventPublisher;
+  translator: EventTranslator;
   events: HeimdallEvent[];
 } => {
   const emitter = createEngineEmitter();
-  const publisher = createEventPublisher();
+  const translator = createEventTranslator();
   const events: HeimdallEvent[] = [];
-  publisher.subscribe((event) => events.push(event));
-  publisher.attach(emitter, 'run-1');
+  translator.subscribe((event) => events.push(event));
+  translator.attach(emitter, 'run-1');
 
-  return { emitter, publisher, events };
+  return { emitter, translator, events };
 };
 
-describe('createEventPublisher', () => {
+describe('createEventTranslator', () => {
   beforeEach(() => {
     vi.useFakeTimers({ now: new Date('2026-01-02T03:04:05.678Z') });
   });
@@ -112,12 +112,12 @@ describe('createEventPublisher', () => {
 
   it('warns about a throwing listener without affecting the engine or later listeners', () => {
     const emitWarning = vi.spyOn(process, 'emitWarning').mockImplementation(() => undefined);
-    const { emitter, publisher } = setup();
+    const { emitter, translator } = setup();
     const later = vi.fn();
-    publisher.subscribe(() => {
+    translator.subscribe(() => {
       throw new Error('listener broke');
     });
-    publisher.subscribe(later);
+    translator.subscribe(later);
 
     emitter.emit('node_started', identity);
 

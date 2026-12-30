@@ -249,7 +249,7 @@ export const runScheduler = async (
   const identify = ({ node, attempt }: NodeStateEntry): NodeEventIdentity => ({
     nodeId: node.id,
     nodeName: node.displayName(),
-    nodeType: node.type(),
+    nodeType: node.type,
     path: [...scopePath, node.id],
     attempt,
   });

@@ -29,7 +29,7 @@ export class ApprovalNode extends BaseNode<NodeRunCompleted | NodeRunExited | No
   private readonly exitOnNo: boolean;
   private readonly enableFeedback: boolean;
 
-  public static override readonly type = 'approval';
+  public override readonly type = 'approval';
 
   public static matches(raw: Record<string, unknown>): boolean {
     return 'approval' in raw;

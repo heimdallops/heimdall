@@ -64,6 +64,7 @@ const scopePrevOf = (
 
 // Stub body node — records the scope chain it received each time it runs.
 class ScopeCapturingNode extends BaseNode {
+  public override readonly type = 'stub';
   public readonly capturedScopes: ExecutionContext['scopes'][] = [];
   private readonly nodeResult: NodeResult;
 
@@ -85,6 +86,7 @@ class ScopeCapturingNode extends BaseNode {
 
 // A body node whose run result is supplied as a factory so each call can return a different result.
 class FactoryNode extends BaseNode {
+  public override readonly type = 'stub';
   private runIndex = 0;
   private readonly factory: (callIndex: number) => NodeRunResult;
 
@@ -428,6 +430,7 @@ describe('LoopNode', () => {
 
   describe('instance identity threading into the body', () => {
     class IdentityCapturingNode extends BaseNode {
+      public override readonly type = 'stub';
       public readonly captured: Pick<NodeRunOptions, 'runId' | 'instancePath'>[] = [];
 
       public override run(options: NodeRunOptions): Promise<NodeRunResult> {
@@ -623,6 +626,7 @@ describe('LoopNode', () => {
       const capturedScopes: ExecutionContext['scopes'][] = [];
 
       const scopeAndResultNode = new (class extends BaseNode {
+        public override readonly type = 'stub';
         private callIdx = 0;
 
         public override run(opts: NodeRunOptions): Promise<NodeRunResult> {
@@ -742,6 +746,7 @@ describe('LoopNode', () => {
       const retryIndexSeen: bigint[] = [];
 
       const innerBodyNode = new (class extends BaseNode {
+        public override readonly type = 'stub';
         public override run(opts: NodeRunOptions): Promise<NodeRunResult> {
           ciIndexSeen.push(scopeIndexOf(opts.ctx.scopes, 'ci') ?? -1n);
           retryIndexSeen.push(scopeIndexOf(opts.ctx.scopes, 'retry') ?? -1n);
@@ -872,6 +877,7 @@ describe('LoopNode', () => {
       const capturedRunCwd: string[] = [];
       const capturedSessionDir: string[] = [];
       const body = new (class extends BaseNode {
+        public override readonly type = 'stub';
         public override run(opts: NodeRunOptions): Promise<NodeRunResult> {
           capturedRunCwd.push(opts.ctx.heimdall.run_cwd);
           capturedSessionDir.push(opts.ctx.heimdall.session_dir);
@@ -894,6 +900,7 @@ describe('LoopNode', () => {
     it('propagates the same heimdall.run_cwd unchanged through nested loop bodies', async () => {
       const capturedRunCwd: string[] = [];
       const innerBody = new (class extends BaseNode {
+        public override readonly type = 'stub';
         public override run(opts: NodeRunOptions): Promise<NodeRunResult> {
           capturedRunCwd.push(opts.ctx.heimdall.run_cwd);
 
@@ -976,6 +983,7 @@ describe('LoopNode', () => {
       }));
 
       const nodeB = new (class extends BaseNode {
+        public override readonly type = 'stub';
         public override run(_opts: NodeRunOptions): Promise<NodeRunResult> {
           bRunCount++;
 
@@ -1134,6 +1142,7 @@ describe('LoopNode', () => {
 
       let bodyRan = false;
       const body = new (class extends BaseNode {
+        public override readonly type = 'stub';
         public override run(_opts: NodeRunOptions): Promise<NodeRunResult> {
           bodyRan = true;
 
@@ -1163,6 +1172,7 @@ describe('LoopNode', () => {
       const buildCiSubtree = (): { ciLoop: LoopNode; indexReadings: bigint[] } => {
         const indexReadings: bigint[] = [];
         const innerBody = new (class extends BaseNode {
+          public override readonly type = 'stub';
           public override run(opts: NodeRunOptions): Promise<NodeRunResult> {
             indexReadings.push(scopeIndexOf(opts.ctx.scopes, 'ci') ?? -1n);
 
@@ -1252,6 +1262,7 @@ describe('LoopNode', () => {
 
     it('fails when a body node references scopes.<loop_id>.iterations — the counter on a scope entry is index, not iterations', async () => {
       const body = new (class extends BaseNode {
+        public override readonly type = 'stub';
         public override run(_opts: NodeRunOptions): Promise<NodeRunResult> {
           return Promise.resolve({ status: 'completed', result: {} });
         }
@@ -1606,6 +1617,7 @@ describe('LoopNode', () => {
       //  (b) registers a one-time abort listener on opts.signal to record that it was aborted,
       //  (c) returns a pending promise that stays in-flight until its signal fires.
       const hangingBody = new (class extends BaseNode {
+        public override readonly type = 'stub';
         public override run(opts: NodeRunOptions): Promise<NodeRunResult> {
           // (a) Unblock the test's abort sequence.
           resolveStarted();

@@ -353,6 +353,7 @@ nodes:
         // is safe because matches() keys off 'test_fail_validate', a field that no real
         // workflow YAML uses, so the registered type is inert for every other test.
         class FailingValidateNode extends BaseNode<NodeRunCompleted> {
+          public override readonly type = 'stub';
           public static matches(raw: Record<string, unknown>): boolean {
             return 'test_fail_validate' in raw;
           }
@@ -799,6 +800,7 @@ nodes:
       const captured: NodeRunOptions[] = [];
 
       class IdentityCapturingNode extends BaseNode<NodeRunCompleted> {
+        public override readonly type = 'stub';
         public static matches(raw: Record<string, unknown>): boolean {
           return 'test_capture_identity' in raw;
         }

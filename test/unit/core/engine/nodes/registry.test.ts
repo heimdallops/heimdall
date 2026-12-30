@@ -6,6 +6,7 @@ import { BaseNode } from '../../../../../src/core/engine/nodes/base.ts';
 import type { NodeType } from '../../../../../src/core/engine/nodes/registry.ts';
 
 class BashStubNode extends BaseNode {
+  public override readonly type = 'stub';
   public static matches(raw: Record<string, unknown>): boolean {
     return 'bash' in raw;
   }
@@ -22,6 +23,7 @@ class BashStubNode extends BaseNode {
 }
 
 class AgentStubNode extends BaseNode {
+  public override readonly type = 'stub';
   public static matches(raw: Record<string, unknown>): boolean {
     return 'agent' in raw;
   }

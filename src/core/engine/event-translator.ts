@@ -15,7 +15,7 @@ export interface WorkflowEvents {
   subscribe(listener: HeimdallEventListener): void;
 }
 
-export interface EventPublisher extends WorkflowEvents {
+export interface EventTranslator extends WorkflowEvents {
   /** Publishes everything the engine emits on `emitter` as events of run `runId`. */
   attach(emitter: EngineEmitter, runId: string): void;
 }
@@ -34,7 +34,7 @@ const toNodeRef = (event: NodeEventIdentity): NodeRef => ({
 });
 
 /** Translates the engine's internal events into the public {@link HeimdallEvent} format. */
-export const createEventPublisher = (): EventPublisher => {
+export const createEventTranslator = (): EventTranslator => {
   const events = new EventEmitter<{ event: [HeimdallEvent] }>();
 
   return {

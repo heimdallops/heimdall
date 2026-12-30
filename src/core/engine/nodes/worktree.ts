@@ -89,7 +89,7 @@ export class WorktreeNode extends BaseNode<NodeRunCompleted | NodeRunExited | No
   private readonly outputs: Record<string, string> | undefined;
   private readonly bodyNodes: BaseNode[];
 
-  public static override readonly type = 'worktree';
+  public override readonly type = 'worktree';
 
   public static matches(raw: Record<string, unknown>): boolean {
     return 'worktree' in raw;

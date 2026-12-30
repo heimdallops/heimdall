@@ -36,6 +36,7 @@ type Handler = (options: NodeRunOptions) => NodeRunResult | Promise<NodeRunResul
 
 // Records every run so a test can assert whether, how often and in what context a body node ran.
 class StubNode extends BaseNode {
+  public override readonly type = 'stub';
   public readonly runs: NodeRunOptions[] = [];
   private readonly handler: Handler;
 
