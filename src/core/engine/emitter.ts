@@ -135,4 +135,37 @@ export interface EngineEmitter extends EventEmitter {
   emit<K extends keyof EngineEventMap>(event: K, ...args: EngineEventMap[K]): boolean;
 }
 
-export const createEngineEmitter = (): EngineEmitter => new EventEmitter() as EngineEmitter;
+export class IsolatedEventEmitter extends EventEmitter {
+  private readonly onListenerError: ((error: unknown) => void) | undefined;
+
+  public constructor(onListenerError?: (error: unknown) => void) {
+    super();
+    this.onListenerError = onListenerError;
+  }
+
+  public override emit(event: string | symbol, ...args: unknown[]): boolean {
+    const listeners = this.rawListeners(event);
+
+    for (const listener of listeners) {
+      try {
+        listener.apply(this, args);
+      } catch (error) {
+        this.reportListenerError(error);
+      }
+    }
+
+    return listeners.length > 0;
+  }
+
+  private reportListenerError(error: unknown): void {
+    try {
+      this.onListenerError?.(error);
+    } catch {
+      // Events are fire-and-forget.
+    }
+  }
+}
+
+/** Errors thrown by listeners go to `onListenerError`, if given, and the event's remaining listeners still run. */
+export const createEngineEmitter = (onListenerError?: (error: unknown) => void): EngineEmitter =>
+  new IsolatedEventEmitter(onListenerError);

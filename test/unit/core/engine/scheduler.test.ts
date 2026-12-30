@@ -1,3 +1,5 @@
+import { EventEmitter } from 'node:events';
+
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type {
@@ -1475,6 +1477,19 @@ describe('runScheduler', () => {
   });
 
   describe('waiting for a timed-out run to stop', () => {
+    // Makes the scheduler reject on node_failed, and returns the failures seen. Needs a plain
+    // emitter: createEngineEmitter's contains listener errors.
+    const failScheduler = (): NodeFailedEvent[] => {
+      emitter = new EventEmitter() as EngineEmitter;
+      options = makeOptions({ emitter });
+      const failed: NodeFailedEvent[] = collectEvents(emitter, 'node_failed');
+      emitter.on('node_failed', () => {
+        throw new Error('listener failed');
+      });
+
+      return failed;
+    };
+
     const GRACE_MS = 5 * 60 * 1000;
 
     beforeEach(() => {
@@ -1827,9 +1842,7 @@ describe('runScheduler', () => {
 
     it('leaves no grace timer pending when it rejects while a timed-out run is still stopping', async () => {
       const node = new DeferredNode({ id: 'stuck', timeout: 1000 });
-      emitter.on('node_failed', () => {
-        throw new Error('listener failed');
-      });
+      failScheduler();
 
       const rejection = expect(runScheduler([node], makeCtx(), options)).rejects.toThrow(
         'listener failed'
@@ -1844,9 +1857,7 @@ describe('runScheduler', () => {
       const slow = new DeferredNode({ id: 'slow', timeout: 1000, retries: { max_attempts: 1 } });
       const sibling = new DeferredNode({ id: 'sibling' });
       const runSpy = vi.spyOn(slow, 'run');
-      emitter.on('node_failed', () => {
-        throw new Error('listener failed');
-      });
+      failScheduler();
 
       const rejection = expect(runScheduler([slow, sibling], makeCtx(), options)).rejects.toThrow(
         'listener failed'
@@ -1863,10 +1874,7 @@ describe('runScheduler', () => {
     it('emits no event for a node that settles after the scheduler has rejected', async () => {
       const slow = new DeferredNode({ id: 'slow', timeout: 1000, retries: { max_attempts: 1 } });
       const sibling = new DeferredNode({ id: 'sibling' });
-      const failed: NodeFailedEvent[] = collectEvents(emitter, 'node_failed');
-      emitter.on('node_failed', () => {
-        throw new Error('listener failed');
-      });
+      const failed = failScheduler();
 
       const rejection = expect(runScheduler([slow, sibling], makeCtx(), options)).rejects.toThrow(
         'listener failed'
@@ -1885,9 +1893,7 @@ describe('runScheduler', () => {
         [{ status: 'failed', error: new Error('flaky') }]
       );
       const sibling = new DeferredNode({ id: 'sibling' });
-      emitter.on('node_failed', () => {
-        throw new Error('listener failed');
-      });
+      failScheduler();
 
       const rejection = expect(runScheduler([flaky, sibling], makeCtx(), options)).rejects.toThrow(
         'listener failed'
