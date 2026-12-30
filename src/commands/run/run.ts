@@ -8,6 +8,7 @@ import { createAdapter, createAdapterFactory } from '../../core/engine/adapter-f
 import type { ApprovalResult } from '../../core/engine/emitter.ts';
 import { createEngineEmitter } from '../../core/engine/emitter.ts';
 import { EngineConfigError, EngineValidationError } from '../../core/engine/errors.ts';
+import type { HeimdallEvent } from '../../core/engine/events.ts';
 import type { InputDeclaration } from '../../core/engine/schema.ts';
 import { Workflow } from '../../core/engine/workflow.ts';
 import { CliError, ERROR_CODE, EXIT_CODE } from '../../errors/cli-error.ts';
@@ -147,6 +148,33 @@ const promptApproval = async (
   return { approved: false, feedback: feedback.trim() || undefined };
 };
 
+/** Prints the line for a node lifecycle event. Other events print nothing. */
+const printEvent = (printer: CliContext['printer'], event: HeimdallEvent): void => {
+  switch (event.type) {
+    case 'node.started':
+      printer.info(`Node started: ${event.node.name}`);
+      break;
+    case 'node.completed':
+      printer.success(`Node completed: ${event.node.name}`);
+      break;
+    case 'node.skipped':
+      printer.warn(`Node skipped: ${event.node.name}`);
+      break;
+    case 'node.failed': {
+      // The engine wraps node failures in a NodeError whose own message only names the node;
+      // the cause says what actually went wrong.
+      const { error } = event.data;
+      printer.error(`Node failed: ${event.node.name} — ${(error.cause ?? error).message}`);
+      break;
+    }
+    case 'node.cancelled':
+      printer.warn(`Node cancelled: ${event.node.name}`);
+      break;
+    default:
+      break;
+  }
+};
+
 export const run = async (
   ctx: CliContext,
   runInput: RunInput,
@@ -157,7 +185,7 @@ export const run = async (
 
   const stdoutIsTty = (stdout as { isTTY?: boolean }).isTTY === true;
 
-  // First interactive-prompt failure, raised after the run returns.
+  // First failure to answer an approval, raised after the run returns.
   let approvalError: unknown;
 
   const abortController = new AbortController();
@@ -200,31 +228,17 @@ export const run = async (
 
     const inputs = coerceInputs(runInput.inputs, declaredInputs);
 
-    const emitter = createEngineEmitter();
-
-    emitter.on('node_started', ({ nodeName }) => {
-      printer.info(`Node started: ${nodeName}`);
+    workflow.events.subscribe((event) => {
+      printEvent(printer, event);
     });
 
-    emitter.on('node_completed', ({ nodeName }) => {
-      printer.success(`Node completed: ${nodeName}`);
-    });
+    const failApproval = (err: unknown): void => {
+      approvalError ??= err;
+      abortController.abort();
+    };
 
-    emitter.on('node_skipped', ({ nodeName }) => {
-      printer.warn(`Node skipped: ${nodeName}`);
-    });
-
-    emitter.on('node_failed', ({ nodeName, error }) => {
-      // The engine wraps node failures in a NodeError whose own message only names the node;
-      // the cause says what actually went wrong.
-      const reason = error instanceof Error && error.cause instanceof Error ? error.cause : error;
-      const message = reason instanceof Error ? reason.message : String(reason);
-      printer.error(`Node failed: ${nodeName} — ${message}`);
-    });
-
-    emitter.on('node_cancelled', ({ nodeName }) => {
-      printer.warn(`Node cancelled: ${nodeName}`);
-    });
+    // Only for answering approvals; everything else is read from workflow.events.
+    const emitter = createEngineEmitter(failApproval);
 
     emitter.on('approval_requested', ({ nodeName, message, enableFeedback, resolve }) => {
       if (runInput.approve) {
@@ -247,8 +261,7 @@ export const run = async (
         try {
           resolve(await promptApproval(nodeName, message, enableFeedback, runSignal));
         } catch (err) {
-          approvalError ??= err;
-          abortController.abort();
+          failApproval(err);
         }
       })();
     });

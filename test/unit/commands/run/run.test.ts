@@ -8,6 +8,8 @@ import type { CliContext } from '../../../../src/cli/context.ts';
 import type { RunInput } from '../../../../src/commands/run/run.ts';
 import type { ApprovalResult, EngineEmitter } from '../../../../src/core/engine/emitter.ts';
 import { EngineConfigError, EngineValidationError } from '../../../../src/core/engine/errors.ts';
+import type { HeimdallEventListener } from '../../../../src/core/engine/event-translator.ts';
+import type { HeimdallEvent } from '../../../../src/core/engine/events.ts';
 import type { WorkflowResult } from '../../../../src/core/engine/workflow.ts';
 import { CliError, ERROR_CODE, EXIT_CODE } from '../../../../src/errors/cli-error.ts';
 import type { Printer } from '../../../../src/output/printer.ts';
@@ -73,6 +75,7 @@ interface SpiedPrinter extends Printer {
 type InputType = 'string' | 'number' | 'integer' | 'boolean';
 
 interface WorkflowStub {
+  events: { subscribe: Mock<(listener: HeimdallEventListener) => void> };
   inputs: Map<string, { default?: string; type?: InputType }>;
   run: Mock<
     (options: { inputs: Record<string, string | number | boolean> }) => Promise<WorkflowResult>
@@ -122,6 +125,20 @@ const makeInput = (overrides: Partial<RunInput> = {}): RunInput => ({
   ...overrides,
 });
 
+const nodeEvent = <T extends HeimdallEvent['type']>(
+  type: T,
+  data: Extract<HeimdallEvent, { type: T }>['data']
+): HeimdallEvent =>
+  ({
+    version: 1,
+    sequence: 1,
+    timestamp: '2026-01-02T03:04:05.678Z',
+    runId: 'run-1',
+    type,
+    node: { id: 'n1', name: 'My Node' },
+    data,
+  }) as HeimdallEvent;
+
 /**
  * Create an EventEmitter typed as EngineEmitter.
  */
@@ -134,6 +151,7 @@ const makeWorkflowStub = (
   inputDeclarations: Map<string, { default?: string; type?: InputType }> = new Map(),
   runResult: WorkflowResult = { success: true }
 ): WorkflowStub => ({
+  events: { subscribe: vi.fn<(listener: HeimdallEventListener) => void>() },
   inputs: inputDeclarations,
   run: vi
     .fn<
@@ -460,138 +478,71 @@ describe('run command — run()', () => {
   // Engine event → printer method mapping
   // -------------------------------------------------------------------------
 
-  describe('engine event listeners', () => {
-    /**
-     * Build a workflow stub whose run() emits the given events before resolving.
-     * The run() implementation is a plain synchronous-returning function that
-     * returns a resolved Promise — avoids the `no-misused-promises` rule.
-     */
-    const makeWorkflowWithEvents = (events: (() => void)[]): WorkflowStub => {
+  describe('workflow events', () => {
+    const runWithEvents = async (...events: HeimdallEvent[]): Promise<SpiedPrinter> => {
       const stub = makeWorkflowStub();
-
       stub.run.mockImplementation((): Promise<WorkflowResult> => {
-        for (const emitFn of events) {
-          emitFn();
+        for (const event of events) {
+          stub.events.subscribe.mock.calls.forEach(([listener]) => {
+            listener(event);
+          });
         }
 
         return Promise.resolve({ success: true });
       });
+      workflowFromMock.mockResolvedValue(stub as never);
 
-      return stub;
+      const ctx = makeCtx();
+      await run(ctx, makeInput());
+
+      return ctx.printer;
     };
 
-    it('calls printer.info when node_started fires', async () => {
-      const workflowStub = makeWorkflowWithEvents([
-        (): void => {
-          emitter.emit('node_started', { nodeId: 'n1', nodeName: 'My Node' });
-        },
-      ]);
-      workflowFromMock.mockResolvedValue(workflowStub as never);
+    it('prints started nodes as info', async () => {
+      const printer = await runWithEvents(nodeEvent('node.started', {}));
 
-      const ctx = makeCtx();
-      await run(ctx, makeInput());
-
-      expect(ctx.printer.info).toHaveBeenCalledWith(expect.stringContaining('My Node'));
+      expect(printer.info).toHaveBeenCalledWith('Node started: My Node');
     });
 
-    it('calls printer.success when node_completed fires', async () => {
-      const workflowStub = makeWorkflowWithEvents([
-        (): void => {
-          emitter.emit('node_completed', { nodeId: 'n1', nodeName: 'My Node', result: {} });
-        },
-      ]);
-      workflowFromMock.mockResolvedValue(workflowStub as never);
+    it('prints completed nodes as success', async () => {
+      const printer = await runWithEvents(nodeEvent('node.completed', { result: {} }));
 
-      const ctx = makeCtx();
-      await run(ctx, makeInput());
-
-      expect(ctx.printer.success).toHaveBeenCalledWith(expect.stringContaining('My Node'));
+      expect(printer.success).toHaveBeenCalledWith('Node completed: My Node');
     });
 
-    it('calls printer.warn when node_skipped fires', async () => {
-      const workflowStub = makeWorkflowWithEvents([
-        (): void => {
-          emitter.emit('node_skipped', { nodeId: 'n1', nodeName: 'My Node' });
-        },
+    it('prints skipped and cancelled nodes as warnings', async () => {
+      const printer = await runWithEvents(
+        nodeEvent('node.skipped', {}),
+        nodeEvent('node.cancelled', {})
+      );
+
+      expect(printer.warn.mock.calls).toEqual([
+        ['Node skipped: My Node'],
+        ['Node cancelled: My Node'],
       ]);
-      workflowFromMock.mockResolvedValue(workflowStub as never);
-
-      const ctx = makeCtx();
-      await run(ctx, makeInput());
-
-      expect(ctx.printer.warn).toHaveBeenCalledWith(expect.stringContaining('My Node'));
     });
 
-    it('calls printer.warn when node_cancelled fires', async () => {
-      const workflowStub = makeWorkflowWithEvents([
-        (): void => {
-          emitter.emit('node_cancelled', { nodeId: 'n1', nodeName: 'My Node' });
-        },
-      ]);
-      workflowFromMock.mockResolvedValue(workflowStub as never);
+    it('prints the error message of a failed node', async () => {
+      const printer = await runWithEvents(
+        nodeEvent('node.failed', { error: { name: 'Error', message: 'boom' } })
+      );
 
-      const ctx = makeCtx();
-      await run(ctx, makeInput());
-
-      expect(ctx.printer.warn).toHaveBeenCalledWith(expect.stringContaining('My Node'));
+      expect(printer.error).toHaveBeenCalledWith('Node failed: My Node — boom');
     });
 
-    it('calls printer.error when node_failed fires with an Error object', async () => {
-      const workflowStub = makeWorkflowWithEvents([
-        (): void => {
-          emitter.emit('node_failed', {
-            nodeId: 'n1',
-            nodeName: 'My Node',
-            error: new Error('boom'),
-          });
-        },
-      ]);
-      workflowFromMock.mockResolvedValue(workflowStub as never);
+    it('prints the cause of a failed node when the error has one', async () => {
+      const printer = await runWithEvents(
+        nodeEvent('node.failed', {
+          error: {
+            name: 'NodeError',
+            message: 'Node failed (node: "My Node")',
+            cause: { name: 'Error', message: 'Native CLI binary for darwin-arm64 not found' },
+          },
+        })
+      );
 
-      const ctx = makeCtx();
-      await run(ctx, makeInput());
-
-      expect(ctx.printer.error).toHaveBeenCalledWith(expect.stringContaining('My Node'));
-      expect(ctx.printer.error).toHaveBeenCalledWith(expect.stringContaining('boom'));
-    });
-
-    it('calls printer.error when node_failed fires with a non-Error value', async () => {
-      const workflowStub = makeWorkflowWithEvents([
-        (): void => {
-          emitter.emit('node_failed', {
-            nodeId: 'n1',
-            nodeName: 'Fail Step',
-            error: 'string error',
-          });
-        },
-      ]);
-      workflowFromMock.mockResolvedValue(workflowStub as never);
-
-      const ctx = makeCtx();
-      await run(ctx, makeInput());
-
-      expect(ctx.printer.error).toHaveBeenCalledWith(expect.stringContaining('string error'));
-    });
-
-    it('prints the cause message when node_failed fires with a wrapped error', async () => {
-      const workflowStub = makeWorkflowWithEvents([
-        (): void => {
-          emitter.emit('node_failed', {
-            nodeId: 'n1',
-            nodeName: 'Ask',
-            error: new Error('Node failed (node: "Ask")', {
-              cause: new Error('Native CLI binary for darwin-arm64 not found'),
-            }),
-          });
-        },
-      ]);
-      workflowFromMock.mockResolvedValue(workflowStub as never);
-
-      const ctx = makeCtx();
-      await run(ctx, makeInput());
-
-      expect(ctx.printer.error).toHaveBeenCalledWith(
-        'Node failed: Ask — Native CLI binary for darwin-arm64 not found'
+      expect(printer.error).toHaveBeenCalledWith(
+        'Node failed: My Node — Native CLI binary for darwin-arm64 not found'
       );
     });
   });
@@ -927,6 +878,32 @@ describe('run command — run()', () => {
       await expect(run(makeCtx(), makeInput())).rejects.toThrow('Approval prompt failed');
 
       expect(vi.mocked(confirm).mock.calls[0]![1]?.signal?.aborted).toBe(true);
+    });
+
+    it('cancels the run and reports the error when the approval listener itself throws', async () => {
+      const { createEngineEmitter: createActualEmitter } = await vi.importActual<{
+        createEngineEmitter: typeof createEngineEmitter;
+      }>('../../../../src/core/engine/emitter.ts');
+      vi.mocked(createEngineEmitter).mockImplementation((onListenerError) => {
+        emitter = createActualEmitter(onListenerError);
+
+        return emitter;
+      });
+      const onResolve = vi.fn();
+      const workflowStub = makeApprovalWorkflowStub(false, onResolve);
+      workflowFromMock.mockResolvedValue(workflowStub as never);
+      const ctx = makeCtx();
+      ctx.printer.info.mockImplementation(() => {
+        throw new Error('printer broke');
+      });
+
+      const err = await run(ctx, makeInput({ approve: true })).catch((e: unknown) => e);
+
+      expect(err).toBeInstanceOf(CliError);
+      expect((err as CliError).message).toBe('Approval prompt failed: printer broke');
+      expect(onResolve).not.toHaveBeenCalled();
+      const runOptions = workflowStub.run.mock.calls[0]![0] as { signal?: AbortSignal };
+      expect(runOptions.signal?.aborted).toBe(true);
     });
 
     it('fails the run when the approval prompt throws', async () => {
