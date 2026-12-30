@@ -142,9 +142,6 @@ export interface BaseNodeData {
 }
 
 export abstract class BaseNode<R extends NodeRunResult = NodeRunResult> {
-  // The node type's YAML key.
-  public abstract readonly type: string;
-
   public readonly id: string;
   public readonly name: string | undefined;
   public readonly timeout: number | undefined;

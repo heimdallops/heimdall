@@ -54,8 +54,6 @@ export class SwitchNode extends BaseNode<NodeRunCompleted | NodeRunExited | Node
   private readonly arms: SwitchArm[];
   private readonly outputs: Readonly<Record<string, string>>;
 
-  public override readonly type = 'switch';
-
   public static matches(raw: Record<string, unknown>): boolean {
     return 'switch' in raw;
   }

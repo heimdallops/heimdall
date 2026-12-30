@@ -202,10 +202,8 @@ export const run = async (
 
     const emitter = createEngineEmitter();
 
-    emitter.on('node_started', ({ nodeName, attempt }) => {
-      if (attempt === 1) {
-        printer.info(`Node started: ${nodeName}`);
-      }
+    emitter.on('node_started', ({ nodeName }) => {
+      printer.info(`Node started: ${nodeName}`);
     });
 
     emitter.on('node_completed', ({ nodeName }) => {

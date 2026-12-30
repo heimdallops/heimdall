@@ -5,7 +5,6 @@ export type {
   EngineEventMap,
   NodeCancelledEvent,
   NodeCompletedEvent,
-  NodeEventIdentity,
   NodeFailedEvent,
   NodeResult,
   NodeSkippedEvent,
@@ -13,7 +12,6 @@ export type {
   SwitchRoutedEvent,
   WorkflowCompletedEvent,
   WorkflowExitedEvent,
-  WorkflowStartedEvent,
   WorktreeCleanupFailedEvent,
   WorktreePreservationReason,
   WorktreePreservedEvent,
@@ -22,7 +20,7 @@ export type {
 export { createEngineEmitter } from './emitter.ts';
 export { EngineConfigError, EngineError, EngineValidationError } from './errors.ts';
 export type { HeimdallEventListener, WorkflowEvents } from './event-translator.ts';
-export type { HeimdallEvent, NodeRef, OutputStream, SerializedError } from './events.ts';
+export type { HeimdallEvent, NodeRef, SerializedError } from './events.ts';
 export { bigintReplacer } from './json.ts';
 export { getRootErrorMessage, serializeError } from './serialize-error.ts';
 export type { WorkflowResult, WorkflowRunOptions } from './workflow.ts';

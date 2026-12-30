@@ -1,19 +1,10 @@
 // Heimdall events: the record of one workflow run, one object per line of events.jsonl. The format
 // is documented for consumers in schemas/events/event.yaml.
 
-export type OutputStream = 'stdout' | 'stderr' | 'agent' | 'tool';
-
-/** Identifies one instance of a node: loop bodies run once per iteration, and a node may retry. */
 export interface NodeRef {
   readonly id: string;
   /** The node's display name (name, falling back to id). */
   readonly name: string;
-  /** The node type's YAML key, e.g. 'bash' or 'loop'. */
-  readonly type: string;
-  /** Enclosing nodes from the root, then this node, e.g. ['retry_loop[1]', 'fix']. */
-  readonly path: readonly string[];
-  /** 1-based attempt number; 0 when the node was never dispatched (skipped, `if` error). */
-  readonly attempt: number;
 }
 
 export interface SerializedError {
@@ -45,17 +36,13 @@ interface NodeEventBase<T extends string, D> extends EventBase<T, D> {
 type RunEvent =
   | EventBase<'run.started', { workflow: string; cwd: string; runDirectory: string }>
   | EventBase<'run.exited', { reason?: string; failure: boolean }>
-  | EventBase<'run.completed', { success: boolean; reason?: string; error?: SerializedError }>;
+  | EventBase<'run.completed', { success: boolean }>;
 
 type NodeEvent =
   | NodeEventBase<'node.started', Record<string, never>>
-  | NodeEventBase<'node.output', { stream: OutputStream; text: string }>
-  | NodeEventBase<'node.retrying', { error: SerializedError; delayMs: number }>
-  | NodeEventBase<'node.completed', { result: unknown; control?: 'exit' | 'break' }>
+  | NodeEventBase<'node.completed', { result: unknown }>
   | NodeEventBase<'node.failed', { error: SerializedError }>
-  | NodeEventBase<'node.skipped', { reason: 'if' | 'dependency_skipped' | 'halted' }>
-  | NodeEventBase<'node.cancelled', Record<string, never>>
-  | NodeEventBase<'approval.requested', { message: string; enableFeedback: boolean }>
-  | NodeEventBase<'approval.resolved', { approved: boolean; feedback?: string }>;
+  | NodeEventBase<'node.skipped', Record<string, never>>
+  | NodeEventBase<'node.cancelled', Record<string, never>>;
 
 export type HeimdallEvent = RunEvent | NodeEvent;

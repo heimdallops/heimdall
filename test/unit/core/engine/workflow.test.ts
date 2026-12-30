@@ -353,7 +353,6 @@ nodes:
         // is safe because matches() keys off 'test_fail_validate', a field that no real
         // workflow YAML uses, so the registered type is inert for every other test.
         class FailingValidateNode extends BaseNode<NodeRunCompleted> {
-          public override readonly type = 'stub';
           public static matches(raw: Record<string, unknown>): boolean {
             return 'test_fail_validate' in raw;
           }
@@ -608,31 +607,7 @@ nodes:
         'run.completed',
       ]);
       expect(events[0]!.data).toMatchObject({ workflow: 'minimal', cwd: '/tmp' });
-      expect(events[1]).toMatchObject({
-        node: { id: 'step1', type: 'bash', path: ['step1'], attempt: 1 },
-      });
-    });
-
-    it('identifies nodes in a loop body by iteration', async () => {
-      const workflow = await Workflow.from(`
-name: looped
-nodes:
-  - id: lp
-    loop:
-      max_iterations: 2
-      nodes:
-        - id: body
-          bash: "true"
-`);
-      const events = record(workflow);
-
-      await workflow.run({ inputs: {} });
-
-      expect(
-        events.flatMap((event) =>
-          event.type === 'node.completed' ? [event.node.path.join('/')] : []
-        )
-      ).toEqual(['lp[0]/body', 'lp[1]/body', 'lp']);
+      expect(events[1]).toMatchObject({ node: { id: 'step1', name: 'step1' } });
     });
 
     it('fails an approval instead of hanging when only events are subscribed', async () => {
@@ -800,7 +775,6 @@ nodes:
       const captured: NodeRunOptions[] = [];
 
       class IdentityCapturingNode extends BaseNode<NodeRunCompleted> {
-        public override readonly type = 'stub';
         public static matches(raw: Record<string, unknown>): boolean {
           return 'test_capture_identity' in raw;
         }

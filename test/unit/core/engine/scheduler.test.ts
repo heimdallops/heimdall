@@ -1,3 +1,5 @@
+import { EventEmitter } from 'node:events';
+
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type {
@@ -26,7 +28,6 @@ import type { SchedulerOptions } from '../../../../src/core/engine/scheduler.ts'
 import { runScheduler } from '../../../../src/core/engine/scheduler.ts';
 
 class StubNode extends BaseNode {
-  public override readonly type = 'stub';
   public readonly capturedOptions: NodeRunOptions[] = [];
   private readonly result: NodeRunResult;
 
@@ -48,7 +49,6 @@ class StubNode extends BaseNode {
 
 /** A node whose run() result is controlled externally via resolve/reject handles; captures the signal passed to run(). */
 class DeferredNode extends BaseNode {
-  public override readonly type = 'stub';
   private resolveRun!: (result: NodeRunResult) => void;
   private rejectRun!: (err: unknown) => void;
   public readonly started: Promise<void>;
@@ -85,7 +85,6 @@ class DeferredNode extends BaseNode {
 
 /** A node that returns a preset sequence of results across successive run() calls (last result repeats once exhausted). */
 class SequencedNode extends BaseNode {
-  public override readonly type = 'stub';
   private index = 0;
   private readonly results: NodeRunResult[];
 
@@ -185,7 +184,6 @@ describe('runScheduler', () => {
 
       const completedResult: NodeRunResult = { status: 'completed', result: { value: 'a' } };
       const nodeA = new (class extends BaseNode {
-        public override readonly type = 'stub';
         public run(_options: NodeRunOptions): Promise<NodeRunResult> {
           order.push('A:start');
 
@@ -198,7 +196,6 @@ describe('runScheduler', () => {
       })({ id: 'nodeA' });
 
       const nodeB = new (class extends BaseNode {
-        public override readonly type = 'stub';
         public run(_options: NodeRunOptions): Promise<NodeRunResult> {
           order.push('B:start');
 
@@ -452,7 +449,6 @@ describe('runScheduler', () => {
       const nodeA = new StubNode({ id: 'nodeA' }, { status: 'completed', result: { out: 42 } });
 
       const nodeB = new (class extends BaseNode {
-        public override readonly type = 'stub';
         public run(opts: NodeRunOptions): Promise<NodeRunResult> {
           for (const [k, v] of opts.ctx.needs.entries()) {
             capturedNeeds.set(k, v);
@@ -471,7 +467,6 @@ describe('runScheduler', () => {
       const capturedInputs: Record<string, unknown>[] = [];
 
       const node = new (class extends BaseNode {
-        public override readonly type = 'stub';
         public run(opts: NodeRunOptions): Promise<NodeRunResult> {
           capturedInputs.push(opts.ctx.inputs);
 
@@ -489,7 +484,6 @@ describe('runScheduler', () => {
       const capturedVars: Record<string, unknown>[] = [];
 
       const node = new (class extends BaseNode {
-        public override readonly type = 'stub';
         public run(opts: NodeRunOptions): Promise<NodeRunResult> {
           capturedVars.push(opts.ctx.vars);
 
@@ -508,7 +502,6 @@ describe('runScheduler', () => {
 
       const makeRecordingNode = (id: string, deps?: string[]): BaseNode =>
         new (class extends BaseNode {
-          public override readonly type = 'stub';
           public run(opts: NodeRunOptions): Promise<NodeRunResult> {
             seenHeimdall.push(opts.ctx.heimdall);
 
@@ -544,7 +537,6 @@ describe('runScheduler', () => {
 
       const capturedNeeds = new Map<string, unknown>();
       const node = new (class extends BaseNode {
-        public override readonly type = 'stub';
         public run(opts: NodeRunOptions): Promise<NodeRunResult> {
           for (const [k, v] of opts.ctx.needs.entries()) {
             capturedNeeds.set(k, v);
@@ -1118,7 +1110,6 @@ describe('runScheduler', () => {
       const paths: (readonly string[])[] = [];
 
       class FlakyNode extends BaseNode {
-        public override readonly type = 'stub';
         public run(nodeOptions: NodeRunOptions): Promise<NodeRunResult> {
           paths.push(nodeOptions.instancePath);
           attempts += 1;
@@ -1249,47 +1240,6 @@ describe('runScheduler', () => {
 
       expect(completed[0]!.nodeId).toBe('first');
       expect(completed[1]!.nodeId).toBe('second');
-    });
-  });
-
-  describe('event identity', () => {
-    it('carries type, path and the attempt number, starting once per attempt', async () => {
-      vi.useFakeTimers();
-      const node = new SequencedNode({ id: 'flaky', name: 'Flaky', retries: { max_attempts: 1 } }, [
-        { status: 'failed', error: new Error('first') },
-        { status: 'completed', result: {} },
-      ]);
-      const started = collectEvents(emitter, 'node_started');
-      const completed = collectEvents(emitter, 'node_completed');
-
-      const schedulerDone = runScheduler([node], makeCtx(), { ...options, scopePath: ['lp[0]'] });
-      await vi.runAllTimersAsync();
-      await schedulerDone;
-
-      const identity = {
-        nodeId: 'flaky',
-        nodeName: 'Flaky',
-        nodeType: 'stub',
-        path: ['lp[0]', 'flaky'],
-      };
-      expect(started).toEqual([
-        { ...identity, attempt: 1 },
-        { ...identity, attempt: 2 },
-      ]);
-      expect(completed).toEqual([{ ...identity, attempt: 2, result: {} }]);
-    });
-
-    it('reports why a node was skipped, with attempt 0', async () => {
-      const nodeA = new StubNode({ id: 'a', if: 'false' });
-      const nodeB = new StubNode({ id: 'b', depends_on: ['a'] });
-      const skipped = collectEvents(emitter, 'node_skipped');
-
-      await runScheduler([nodeA, nodeB], makeCtx(), options);
-
-      expect(skipped).toMatchObject([
-        { nodeId: 'a', attempt: 0, reason: 'if' },
-        { nodeId: 'b', attempt: 0, reason: 'dependency_skipped' },
-      ]);
     });
   });
 
@@ -1491,7 +1441,6 @@ describe('runScheduler', () => {
 
       let attempt = 0;
       const node = new (class extends BaseNode {
-        public override readonly type = 'stub';
         public run(runOptions: NodeRunOptions): Promise<NodeRunResult> {
           attempt += 1;
           if (attempt === 1) {
@@ -1528,6 +1477,19 @@ describe('runScheduler', () => {
   });
 
   describe('waiting for a timed-out run to stop', () => {
+    // Makes the scheduler reject on node_failed, and returns the failures seen. Needs a plain
+    // emitter: createEngineEmitter's contains listener errors.
+    const failScheduler = (): NodeFailedEvent[] => {
+      emitter = new EventEmitter() as EngineEmitter;
+      options = makeOptions({ emitter });
+      const failed: NodeFailedEvent[] = collectEvents(emitter, 'node_failed');
+      emitter.on('node_failed', () => {
+        throw new Error('listener failed');
+      });
+
+      return failed;
+    };
+
     const GRACE_MS = 5 * 60 * 1000;
 
     beforeEach(() => {
@@ -1708,7 +1670,6 @@ describe('runScheduler', () => {
     ])('starts the next attempt only after the timed-out attempt %s', async (_, stop) => {
       const attempts: Attempt[] = [];
       const node = new (class extends BaseNode {
-        public override readonly type = 'stub';
         public run(_options: NodeRunOptions): Promise<NodeRunResult> {
           return new Promise<NodeRunResult>((resolve, reject) => {
             attempts.push({ resolve, reject });
@@ -1881,9 +1842,7 @@ describe('runScheduler', () => {
 
     it('leaves no grace timer pending when it rejects while a timed-out run is still stopping', async () => {
       const node = new DeferredNode({ id: 'stuck', timeout: 1000 });
-      emitter.on('node_failed', () => {
-        throw new Error('listener failed');
-      });
+      failScheduler();
 
       const rejection = expect(runScheduler([node], makeCtx(), options)).rejects.toThrow(
         'listener failed'
@@ -1898,9 +1857,7 @@ describe('runScheduler', () => {
       const slow = new DeferredNode({ id: 'slow', timeout: 1000, retries: { max_attempts: 1 } });
       const sibling = new DeferredNode({ id: 'sibling' });
       const runSpy = vi.spyOn(slow, 'run');
-      emitter.on('node_failed', () => {
-        throw new Error('listener failed');
-      });
+      failScheduler();
 
       const rejection = expect(runScheduler([slow, sibling], makeCtx(), options)).rejects.toThrow(
         'listener failed'
@@ -1917,10 +1874,7 @@ describe('runScheduler', () => {
     it('emits no event for a node that settles after the scheduler has rejected', async () => {
       const slow = new DeferredNode({ id: 'slow', timeout: 1000, retries: { max_attempts: 1 } });
       const sibling = new DeferredNode({ id: 'sibling' });
-      const failed: NodeFailedEvent[] = collectEvents(emitter, 'node_failed');
-      emitter.on('node_failed', () => {
-        throw new Error('listener failed');
-      });
+      const failed = failScheduler();
 
       const rejection = expect(runScheduler([slow, sibling], makeCtx(), options)).rejects.toThrow(
         'listener failed'
@@ -1939,9 +1893,7 @@ describe('runScheduler', () => {
         [{ status: 'failed', error: new Error('flaky') }]
       );
       const sibling = new DeferredNode({ id: 'sibling' });
-      emitter.on('node_failed', () => {
-        throw new Error('listener failed');
-      });
+      failScheduler();
 
       const rejection = expect(runScheduler([flaky, sibling], makeCtx(), options)).rejects.toThrow(
         'listener failed'

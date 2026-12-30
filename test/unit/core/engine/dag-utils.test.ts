@@ -13,21 +13,18 @@ import type { NodeRunOptions, NodeRunResult } from '../../../../src/core/engine/
 import { BaseNode, RESERVED_IDS } from '../../../../src/core/engine/nodes/base.ts';
 
 class StubNode extends BaseNode {
-  public override readonly type = 'stub';
   public run(_options: NodeRunOptions): Promise<NodeRunResult> {
     return Promise.resolve({ status: 'completed', result: {} });
   }
 }
 
 class BreakLikeNode extends BaseNode {
-  public override readonly type = 'stub';
   public run(_options: NodeRunOptions): Promise<NodeRunResult> {
     return Promise.resolve({ status: 'completed', result: {} });
   }
 }
 
 class ApprovalLikeNode extends BaseNode {
-  public override readonly type = 'stub';
   public run(_options: NodeRunOptions): Promise<NodeRunResult> {
     return Promise.resolve({ status: 'completed', result: {} });
   }

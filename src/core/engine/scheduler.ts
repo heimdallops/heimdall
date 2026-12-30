@@ -1,4 +1,4 @@
-import type { EngineEmitter, NodeEventIdentity } from './emitter.ts';
+import type { EngineEmitter } from './emitter.ts';
 import { EngineError, NodeError } from './errors.ts';
 import type {
   BaseNode,
@@ -13,8 +13,6 @@ export type NodeStatus = 'pending' | 'in_flight' | 'skipped' | 'completed' | 'fa
 interface NodeStateEntry {
   node: BaseNode;
   status: NodeStatus;
-  // The latest attempt started, 1-based; 0 until the node is dispatched.
-  attempt: number;
 }
 
 export interface SchedulerOptions {
@@ -145,12 +143,11 @@ const runWithTimeout = async (
   return { result: { status: 'failed', error }, stopped: waitForStop(runPromise, drainOverSignal) };
 };
 
-// startAttempt is called right before each attempt runs, with its 1-based number.
 const runWithRetry = async (
   node: BaseNode,
   schedulerSignal: AbortSignal,
   drainOverSignal: AbortSignal,
-  startAttempt: (attempt: number, signal: AbortSignal) => Parameters<BaseNode['run']>[0]
+  buildOptions: (signal: AbortSignal) => Parameters<BaseNode['run']>[0]
 ): Promise<AttemptOutcome> => {
   const maxAttempts = node.retries?.max_attempts ?? RETRY_DEFAULTS.max_attempts;
   const initialDelayMs = node.retries?.initial_delay_ms ?? RETRY_DEFAULTS.initial_delay_ms;
@@ -187,7 +184,7 @@ const runWithRetry = async (
 
     try {
       const outcome = await runWithTimeout(
-        node.run(startAttempt(attempt + 1, attemptSignal)),
+        node.run(buildOptions(attemptSignal)),
         node.timeout,
         node,
         attemptController,
@@ -220,7 +217,7 @@ export const runScheduler = async (
   const needs = new Map<string, NodeResult>(ctx.needs);
 
   const state = new Map<string, NodeStateEntry>(
-    nodes.map((node) => [node.id, { node, status: 'pending', attempt: 0 }])
+    nodes.map((node) => [node.id, { node, status: 'pending' }])
   );
 
   let failure: NodeError | undefined;
@@ -246,20 +243,12 @@ export const runScheduler = async (
 
   const buildCtx = (): ExecutionContext => ({ ...ctx, needs });
 
-  const identify = ({ node, attempt }: NodeStateEntry): NodeEventIdentity => ({
-    nodeId: node.id,
-    nodeName: node.displayName(),
-    nodeType: node.type,
-    path: [...scopePath, node.id],
-    attempt,
-  });
-
   // Marks all in-flight nodes as cancelled, emits node_cancelled for each, then signals the abort controller
   const cancelInFlight = (): void => {
-    for (const e of state.values()) {
+    for (const [nodeId, e] of state.entries()) {
       if (e.status === 'in_flight') {
         e.status = 'cancelled';
-        emitter.emit('node_cancelled', identify(e));
+        emitter.emit('node_cancelled', { nodeId, nodeName: e.node.displayName() });
       }
     }
 
@@ -271,20 +260,16 @@ export const runScheduler = async (
 
     entry.status = 'in_flight';
     pendingCount--;
+    emitter.emit('node_started', { nodeId: node.id, nodeName: node.displayName() });
 
-    const startAttempt = (attempt: number, signal: AbortSignal): Parameters<BaseNode['run']>[0] => {
-      entry.attempt = attempt;
-      emitter.emit('node_started', identify(entry));
-
-      return {
-        ctx: buildCtx(),
-        platform,
-        emitter,
-        signal,
-        runId,
-        instancePath: [...scopePath, node.id],
-      };
-    };
+    const buildOptions = (signal: AbortSignal): Parameters<BaseNode['run']>[0] => ({
+      ctx: buildCtx(),
+      platform,
+      emitter,
+      signal,
+      runId,
+      instancePath: [...scopePath, node.id],
+    });
 
     const settle = (result: NodeRunResult): void => {
       // Discard settlements after exit/break, after this node's cancellation, or once the scheduler has returned or thrown.
@@ -318,7 +303,11 @@ export const runScheduler = async (
           entry.status = 'completed';
 
           needs.set(node.id, result.result);
-          emitter.emit('node_completed', { ...identify(entry), result: result.result });
+          emitter.emit('node_completed', {
+            nodeId: node.id,
+            nodeName: node.displayName(),
+            result: result.result,
+          });
 
           return;
 
@@ -330,12 +319,12 @@ export const runScheduler = async (
 
           entry.status = 'failed';
           failure ??= error;
-          emitter.emit('node_failed', { ...identify(entry), error });
+          emitter.emit('node_failed', { nodeId: node.id, nodeName: node.displayName(), error });
         }
       }
     };
 
-    const promise = runWithRetry(node, nodeRunSignal, drainOver.signal, startAttempt).then(
+    const promise = runWithRetry(node, nodeRunSignal, drainOver.signal, buildOptions).then(
       async ({ result, stopped }) => {
         settle(result);
 
@@ -390,7 +379,10 @@ export const runScheduler = async (
         if (anySkipped) {
           entry.status = 'skipped';
           pendingCount--;
-          emitter.emit('node_skipped', { ...identify(entry), reason: 'dependency_skipped' });
+          emitter.emit('node_skipped', {
+            nodeId: entry.node.id,
+            nodeName: entry.node.displayName(),
+          });
           progressed = true;
 
           continue;
@@ -411,7 +403,11 @@ export const runScheduler = async (
           entry.status = 'failed';
           pendingCount--;
           failure ??= error;
-          emitter.emit('node_failed', { ...identify(entry), error });
+          emitter.emit('node_failed', {
+            nodeId: entry.node.id,
+            nodeName: entry.node.displayName(),
+            error,
+          });
 
           return;
         }
@@ -419,7 +415,10 @@ export const runScheduler = async (
         if (!shouldRun) {
           entry.status = 'skipped';
           pendingCount--;
-          emitter.emit('node_skipped', { ...identify(entry), reason: 'if' });
+          emitter.emit('node_skipped', {
+            nodeId: entry.node.id,
+            nodeName: entry.node.displayName(),
+          });
           progressed = true;
 
           continue;

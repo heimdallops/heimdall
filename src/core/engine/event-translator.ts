@@ -1,7 +1,6 @@
-import { EventEmitter } from 'node:events';
-
-import type { EngineEmitter, NodeEventIdentity } from './emitter.ts';
-import type { HeimdallEvent, NodeRef } from './events.ts';
+import type { EngineEmitter } from './emitter.ts';
+import { IsolatedEventEmitter } from './emitter.ts';
+import type { HeimdallEvent } from './events.ts';
 import { getRootErrorMessage, serializeError } from './serialize-error.ts';
 
 export type HeimdallEventListener = (event: HeimdallEvent) => void;
@@ -15,9 +14,11 @@ export interface WorkflowEvents {
   subscribe(listener: HeimdallEventListener): void;
 }
 
-export interface EventTranslator extends WorkflowEvents {
-  /** Publishes everything the engine emits on `emitter` as events of run `runId`. */
-  attach(emitter: EngineEmitter, runId: string): void;
+interface RunDetails {
+  runId: string;
+  workflow: string;
+  cwd: string;
+  runDirectory: string;
 }
 
 // Distributes over the union so each event type keeps its own `data`.
@@ -25,101 +26,87 @@ type WithoutEnvelope<E> = E extends unknown
   ? Omit<E, 'version' | 'sequence' | 'timestamp' | 'runId'>
   : never;
 
-const toNodeRef = (event: NodeEventIdentity): NodeRef => ({
-  id: event.nodeId,
-  name: event.nodeName,
-  type: event.nodeType,
-  path: event.path,
-  attempt: event.attempt,
-});
-
 /** Translates the engine's internal events into the public {@link HeimdallEvent} format. */
-export const createEventTranslator = (): EventTranslator => {
-  const events = new EventEmitter<{ event: [HeimdallEvent] }>();
+export class EventTranslator extends IsolatedEventEmitter implements WorkflowEvents {
+  private runId = '';
+  private sequence = 0;
+  private completed = false;
 
-  return {
-    subscribe(listener): void {
-      events.on('event', (event) => {
-        try {
-          listener(event);
-        } catch (err) {
-          process.emitWarning(
-            `Listener for ${event.type} threw: ${getRootErrorMessage(err)}`,
-            'HeimdallWarning'
-          );
-        }
+  public constructor() {
+    super((err) => {
+      process.emitWarning(
+        `Workflow event listener threw: ${getRootErrorMessage(err)}`,
+        'HeimdallWarning'
+      );
+    });
+  }
+
+  public subscribe(listener: HeimdallEventListener): void {
+    this.on('event', listener);
+  }
+
+  /** Publishes `run.started`, then everything the engine emits on `emitter`. */
+  public attach(emitter: EngineEmitter, { runId, ...details }: RunDetails): void {
+    this.runId = runId;
+    this.publish({ type: 'run.started', data: details });
+
+    emitter.on('node_started', ({ nodeId, nodeName }) => {
+      this.publish({ type: 'node.started', node: { id: nodeId, name: nodeName }, data: {} });
+    });
+
+    emitter.on('node_completed', ({ nodeId, nodeName, result }) => {
+      this.publish({
+        type: 'node.completed',
+        node: { id: nodeId, name: nodeName },
+        data: { result },
       });
-    },
+    });
 
-    attach(emitter, runId): void {
-      let sequence = 0;
-      let completed = false;
-
-      const publish = (event: WithoutEnvelope<HeimdallEvent>): void => {
-        // A node abandoned after the cancellation grace period can still emit once the run is over.
-        if (completed) {
-          return;
-        }
-
-        completed = event.type === 'run.completed';
-        sequence += 1;
-        events.emit('event', {
-          version: 1,
-          sequence,
-          timestamp: new Date().toISOString(),
-          runId,
-          ...event,
-        });
-      };
-
-      emitter.on('workflow_started', ({ workflow, cwd, runDirectory }) => {
-        publish({ type: 'run.started', data: { workflow, cwd, runDirectory } });
+    emitter.on('node_failed', ({ nodeId, nodeName, error }) => {
+      this.publish({
+        type: 'node.failed',
+        node: { id: nodeId, name: nodeName },
+        data: { error: serializeError(error) },
       });
+    });
 
-      emitter.on('workflow_exited', ({ reason, failure }) => {
-        publish({
-          type: 'run.exited',
-          data: { ...(reason !== undefined ? { reason } : {}), failure },
-        });
+    emitter.on('node_skipped', ({ nodeId, nodeName }) => {
+      this.publish({ type: 'node.skipped', node: { id: nodeId, name: nodeName }, data: {} });
+    });
+
+    emitter.on('node_cancelled', ({ nodeId, nodeName }) => {
+      this.publish({ type: 'node.cancelled', node: { id: nodeId, name: nodeName }, data: {} });
+    });
+
+    emitter.on('workflow_exited', ({ reason, failure }) => {
+      this.publish({
+        type: 'run.exited',
+        data: { ...(reason !== undefined ? { reason } : {}), failure },
       });
+    });
 
-      emitter.on('workflow_completed', ({ success, exitReason, error }) => {
-        publish({
-          type: 'run.completed',
-          data: {
-            success,
-            ...(exitReason !== undefined ? { reason: exitReason } : {}),
-            ...(error !== undefined ? { error: serializeError(error) } : {}),
-          },
-        });
-      });
+    emitter.on('workflow_completed', ({ success }) => {
+      this.publish({ type: 'run.completed', data: { success } });
+    });
 
-      emitter.on('node_started', (event) => {
-        publish({ type: 'node.started', node: toNodeRef(event), data: {} });
-      });
+    // approval_requested is left out: the approval node takes any listener as someone who will
+    // answer, so listening here would hang a run that has nobody to ask.
+  }
 
-      emitter.on('node_completed', (event) => {
-        publish({ type: 'node.completed', node: toNodeRef(event), data: { result: event.result } });
-      });
+  private publish(event: WithoutEnvelope<HeimdallEvent>): void {
+    // A node abandoned after the cancellation grace period can still emit once the run is over.
+    if (this.completed) {
+      return;
+    }
 
-      emitter.on('node_failed', (event) => {
-        publish({
-          type: 'node.failed',
-          node: toNodeRef(event),
-          data: { error: serializeError(event.error) },
-        });
-      });
-
-      emitter.on('node_skipped', (event) => {
-        publish({ type: 'node.skipped', node: toNodeRef(event), data: { reason: event.reason } });
-      });
-
-      emitter.on('node_cancelled', (event) => {
-        publish({ type: 'node.cancelled', node: toNodeRef(event), data: {} });
-      });
-
-      // approval_requested is left out: the approval node takes any listener as someone who will
-      // answer, so listening here would hang a run that has nobody to ask.
-    },
-  };
-};
+    this.completed = event.type === 'run.completed';
+    this.sequence += 1;
+    this.emit('event', {
+      version: 1,
+      sequence: this.sequence,
+      timestamp: new Date().toISOString(),
+      runId: this.runId,
+      ...event,
+    });
+  }
+}

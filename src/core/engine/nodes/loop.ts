@@ -32,8 +32,6 @@ export class LoopNode extends BaseNode<NodeRunCompleted | NodeRunExited | NodeRu
   private readonly bodyNodes: BaseNode[];
   private readonly outputs: Record<string, string> | undefined;
 
-  public override readonly type = 'loop';
-
   public static matches(raw: Record<string, unknown>): boolean {
     return 'loop' in raw;
   }

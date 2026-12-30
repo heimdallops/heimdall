@@ -7,12 +7,7 @@ description: |-
 
   - `run.started` is the first event and `run.completed` is the last.
   - `sequence` starts at 1 and increases by exactly 1 per event, with no gaps.
-  - Every node instance (a distinct `node.path` and `node.attempt`) that the scheduler handles
-    gets exactly one terminal event: `node.completed`, `node.failed`, `node.skipped` or
-    `node.cancelled`. A retried node gets `node.retrying` for each failed attempt that is
-    followed by another one, and a terminal event only for its last attempt.
-  - `node.output` may arrive after the node's terminal event (for example, output flushed
-    late by a background process).
+  - A node in a loop body gets events with the same `node.id` for each iteration.
   - CEL integers are JSON numbers, except those outside the range a double holds exactly
     (beyond ±9007199254740991), which are decimal strings.
 
@@ -23,14 +18,10 @@ oneOf:
   - $ref: '#/$defs/run_exited'
   - $ref: '#/$defs/run_completed'
   - $ref: '#/$defs/node_started'
-  - $ref: '#/$defs/node_output'
-  - $ref: '#/$defs/node_retrying'
   - $ref: '#/$defs/node_completed'
   - $ref: '#/$defs/node_failed'
   - $ref: '#/$defs/node_skipped'
   - $ref: '#/$defs/node_cancelled'
-  - $ref: '#/$defs/approval_requested'
-  - $ref: '#/$defs/approval_resolved'
 
 $defs:
   envelope:
@@ -61,7 +52,7 @@ $defs:
     required: [version, sequence, timestamp, runId, type, data]
 
   node_envelope:
-    description: Fields shared by every node event (`node.*` and `approval.*`).
+    description: Fields shared by every node event (`node.*`).
     allOf:
       - $ref: '#/$defs/envelope'
     properties:
@@ -70,7 +61,7 @@ $defs:
     required: [node]
 
   node_ref:
-    description: Identifies one instance of a node.
+    description: Identifies a node.
     type: object
     properties:
       id:
@@ -79,30 +70,7 @@ $defs:
       name:
         type: string
         title: Display name (the node's `name`, falling back to `id`)
-      type:
-        type: string
-        title: Node type
-        description: >-
-          The node type's YAML key: `bash`, `agent`, `prompt`, `prompt_file`, `loop`, `switch`,
-          `worktree`, `approval`, `exit` or `break`.
-      path:
-        type: array
-        items:
-          type: string
-        minItems: 1
-        title: Location of this instance from the workflow root
-        description: >-
-          The ids of the enclosing nodes, outermost first, then this node's id. A loop carries its
-          0-based iteration and a switch its selected case. A top-level node is `["build"]`; the
-          `fix` node in the second iteration of loop `retry_loop` is `["retry_loop[1]", "fix"]`.
-      attempt:
-        type: integer
-        minimum: 0
-        title: Attempt number
-        description: >-
-          1 for the first try, incremented on each retry. 0 when the node was never dispatched
-          (skipped, or its `if` failed to evaluate).
-    required: [id, name, type, path, attempt]
+    required: [id, name]
 
   serialized_error:
     description: A thrown error converted to JSON.
@@ -181,16 +149,10 @@ $defs:
         properties:
           success:
             type: boolean
-          reason:
-            type: string
-            title: Reason given by the exit node, when the run exited early
-          error:
-            $ref: '#/$defs/serialized_error'
-            title: Present when the run itself threw (not when a node failed)
         required: [success]
 
   node_started:
-    description: An attempt of a node began. Published once per attempt.
+    description: The node began. Published once, however many times it retries.
     allOf:
       - $ref: '#/$defs/node_envelope'
     properties:
@@ -199,46 +161,6 @@ $defs:
       data:
         type: object
         maxProperties: 0
-
-  node_output:
-    description: >-
-      One line of output from a running node, without its line terminator. May arrive after the
-      node's terminal event.
-    allOf:
-      - $ref: '#/$defs/node_envelope'
-    properties:
-      type:
-        const: node.output
-      data:
-        type: object
-        properties:
-          stream:
-            enum: [stdout, stderr, agent, tool]
-            description: >-
-              `stdout`/`stderr` from bash nodes; `agent` for model text and `tool` for tool calls
-              from agentic nodes.
-          text:
-            type: string
-        required: [stream, text]
-
-  node_retrying:
-    description: >-
-      An attempt failed and another will run after `delayMs`. `node` identifies the attempt that
-      failed.
-    allOf:
-      - $ref: '#/$defs/node_envelope'
-    properties:
-      type:
-        const: node.retrying
-      data:
-        type: object
-        properties:
-          error:
-            $ref: '#/$defs/serialized_error'
-          delayMs:
-            type: integer
-            minimum: 0
-        required: [error, delayMs]
 
   node_completed:
     description: Terminal. The node succeeded.
@@ -254,10 +176,6 @@ $defs:
             title: The node's result
             description: >-
               The value downstream nodes read as `self.needs.<id>` — see `schemas/results/`.
-              Exit and break nodes report `{}`.
-          control:
-            enum: [exit, break]
-            title: Set when an exit or break node fired
         required: [result]
 
   node_failed:
@@ -275,7 +193,7 @@ $defs:
         required: [error]
 
   node_skipped:
-    description: Terminal. The node never ran; `node.attempt` is 0.
+    description: Terminal. The node never ran, because its `if` was false or a dependency was skipped.
     allOf:
       - $ref: '#/$defs/node_envelope'
     properties:
@@ -283,14 +201,7 @@ $defs:
         const: node.skipped
       data:
         type: object
-        properties:
-          reason:
-            enum: [if, dependency_skipped, halted]
-            description: >-
-              `if` — its `if` expression was false. `dependency_skipped` — a node it depends on
-              was skipped. `halted` — the run stopped dispatching (a failure, exit, break or
-              cancellation) before it was reached.
-        required: [reason]
+        maxProperties: 0
 
   node_cancelled:
     description: Terminal. The node was running when the run was aborted.
@@ -302,37 +213,3 @@ $defs:
       data:
         type: object
         maxProperties: 0
-
-  approval_requested:
-    description: An approval node is waiting for a decision.
-    allOf:
-      - $ref: '#/$defs/node_envelope'
-    properties:
-      type:
-        const: approval.requested
-      data:
-        type: object
-        properties:
-          message:
-            type: string
-          enableFeedback:
-            type: boolean
-            title: Whether the approver may leave feedback
-        required: [message, enableFeedback]
-
-  approval_resolved:
-    description: >-
-      An approval node received its decision. Not published when the approval is cancelled.
-    allOf:
-      - $ref: '#/$defs/node_envelope'
-    properties:
-      type:
-        const: approval.resolved
-      data:
-        type: object
-        properties:
-          approved:
-            type: boolean
-          feedback:
-            type: string
-        required: [approved]

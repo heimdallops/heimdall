@@ -2,38 +2,31 @@ import { EventEmitter } from 'node:events';
 
 export type NodeResult = Record<string, unknown>;
 
-export interface NodeEventIdentity {
+export interface NodeStartedEvent {
   nodeId: string;
   nodeName: string;
-  // The node type's YAML key, e.g. `bash`.
-  nodeType: string;
-  // Same segments as NodeRunOptions.instancePath.
-  path: readonly string[];
-  // 1-based; 0 when the node was never dispatched.
-  attempt: number;
 }
 
-/** Emitted once per attempt. */
-export type NodeStartedEvent = NodeEventIdentity;
-
-export interface NodeCompletedEvent extends NodeEventIdentity {
+export interface NodeCompletedEvent {
+  nodeId: string;
+  nodeName: string;
   result: NodeResult;
 }
 
-export interface NodeSkippedEvent extends NodeEventIdentity {
-  reason: 'if' | 'dependency_skipped';
+export interface NodeSkippedEvent {
+  nodeId: string;
+  nodeName: string;
 }
 
-export type NodeCancelledEvent = NodeEventIdentity;
+export interface NodeCancelledEvent {
+  nodeId: string;
+  nodeName: string;
+}
 
-export interface NodeFailedEvent extends NodeEventIdentity {
+export interface NodeFailedEvent {
+  nodeId: string;
+  nodeName: string;
   error: unknown;
-}
-
-export interface WorkflowStartedEvent {
-  workflow: string;
-  cwd: string;
-  runDirectory: string;
 }
 
 export interface WorkflowExitedEvent {
@@ -43,9 +36,6 @@ export interface WorkflowExitedEvent {
 
 export interface WorkflowCompletedEvent {
   success: boolean;
-  exitReason?: string | undefined;
-  // Set when the run itself threw, not when a node failed.
-  error?: unknown;
 }
 
 export interface ApprovalResult {
@@ -99,7 +89,6 @@ export type SwitchRoutedEvent =
   | { nodeId: string; nodeName: string; matched: false };
 
 export interface EngineEventMap {
-  workflow_started: [WorkflowStartedEvent];
   node_started: [NodeStartedEvent];
   node_completed: [NodeCompletedEvent];
   node_skipped: [NodeSkippedEvent];
@@ -146,4 +135,37 @@ export interface EngineEmitter extends EventEmitter {
   emit<K extends keyof EngineEventMap>(event: K, ...args: EngineEventMap[K]): boolean;
 }
 
-export const createEngineEmitter = (): EngineEmitter => new EventEmitter() as EngineEmitter;
+export class IsolatedEventEmitter extends EventEmitter {
+  private readonly onListenerError: ((error: unknown) => void) | undefined;
+
+  public constructor(onListenerError?: (error: unknown) => void) {
+    super();
+    this.onListenerError = onListenerError;
+  }
+
+  public override emit(event: string | symbol, ...args: unknown[]): boolean {
+    const listeners = this.rawListeners(event);
+
+    for (const listener of listeners) {
+      try {
+        listener.apply(this, args);
+      } catch (error) {
+        this.reportListenerError(error);
+      }
+    }
+
+    return listeners.length > 0;
+  }
+
+  private reportListenerError(error: unknown): void {
+    try {
+      this.onListenerError?.(error);
+    } catch {
+      // Events are fire-and-forget.
+    }
+  }
+}
+
+/** Errors thrown by listeners go to `onListenerError`, if given, and the event's remaining listeners still run. */
+export const createEngineEmitter = (onListenerError?: (error: unknown) => void): EngineEmitter =>
+  new IsolatedEventEmitter(onListenerError);
