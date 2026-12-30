@@ -175,6 +175,7 @@ const makeOptions = (
   platform: runtime,
   emitter: createEngineEmitter(),
   signal: new AbortController().signal,
+  registerCleanup: () => undefined,
   ...overrides,
 });
 

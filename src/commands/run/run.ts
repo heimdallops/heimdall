@@ -200,7 +200,11 @@ export const run = async (
 
     const inputs = coerceInputs(runInput.inputs, declaredInputs);
 
-    const emitter = createEngineEmitter();
+    const emitter = createEngineEmitter((error) => {
+      printer.warn(
+        `Event listener failed: ${error instanceof Error ? error.message : String(error)}`
+      );
+    });
 
     emitter.on('node_started', ({ nodeName }) => {
       printer.info(`Node started: ${nodeName}`);

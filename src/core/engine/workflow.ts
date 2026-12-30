@@ -40,7 +40,7 @@ export interface WorkflowRunOptions {
   readonly cwd?: string | undefined;
   readonly adapterFactory?: AdapterFactory | undefined;
   // External cancellation signal. When it fires, the scheduler stops dispatching,
-  // drains in-flight nodes through the grace period, and aborts node runs.
+  // aborts node runs, and drains in-flight nodes and their cleanups.
   readonly signal?: AbortSignal | undefined;
 }
 

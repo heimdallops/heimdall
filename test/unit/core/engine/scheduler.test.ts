@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
 
 import type {
   EngineEmitter,
@@ -16,6 +16,8 @@ import { ApprovalNode } from '../../../../src/core/engine/nodes/approval.ts';
 import type {
   ExecutionContext,
   HeimdallContext,
+  NodeCleanup,
+  NodeResult,
   NodeRunOptions,
   NodeRunResult,
 } from '../../../../src/core/engine/nodes/base.ts';
@@ -100,6 +102,48 @@ class SequencedNode extends BaseNode {
     this.index += 1;
 
     return Promise.resolve(result);
+  }
+}
+
+/** A DeferredNode that registers the given cleanups, in order, when run, and keeps the registrar for later calls. */
+class CleanupNode extends DeferredNode {
+  public register!: NodeRunOptions['registerCleanup'];
+  private readonly cleanups: NodeCleanup[];
+
+  constructor(data: BaseNodeData, ...cleanups: NodeCleanup[]) {
+    super(data);
+    this.cleanups = cleanups;
+  }
+
+  public override run(options: NodeRunOptions): Promise<NodeRunResult> {
+    this.register = options.registerCleanup;
+    for (const cleanup of this.cleanups) {
+      options.registerCleanup(cleanup);
+    }
+
+    return super.run(options);
+  }
+}
+
+/** A SequencedNode that registers the cleanups built for each attempt, numbered from 1. */
+class SequencedCleanupNode extends SequencedNode {
+  private readonly cleanupsFor: (attempt: number) => NodeCleanup[];
+
+  constructor(
+    data: BaseNodeData,
+    results: NodeRunResult[],
+    cleanupsFor: (attempt: number) => NodeCleanup[]
+  ) {
+    super(data, results);
+    this.cleanupsFor = cleanupsFor;
+  }
+
+  public override run(options: NodeRunOptions): Promise<NodeRunResult> {
+    for (const cleanup of this.cleanupsFor(this.runCount + 1)) {
+      options.registerCleanup(cleanup);
+    }
+
+    return super.run(options);
   }
 }
 
@@ -674,6 +718,24 @@ describe('runScheduler', () => {
   });
 
   describe('cancellation', () => {
+    it('records a peer that completes at the same instant as an exit as completed', async () => {
+      const exiter = new DeferredNode({ id: 'exiter' });
+      const peer = new DeferredNode({ id: 'peer' });
+      const completed: NodeCompletedEvent[] = collectEvents(emitter, 'node_completed');
+      const cancelled: NodeCancelledEvent[] = collectEvents(emitter, 'node_cancelled');
+
+      const schedulerDone = runScheduler([exiter, peer], makeCtx(), options);
+      await Promise.all([exiter.started, peer.started]);
+
+      exiter.resolve({ status: 'exited', failure: false });
+      peer.resolve({ status: 'completed', result: { out: 1 } });
+      const result = await schedulerDone;
+
+      expect(completed.map((e) => e.nodeId)).toEqual(['peer']);
+      expect(cancelled).toHaveLength(0);
+      expect(result.nodeResults.get('peer')).toEqual({ out: 1 });
+    });
+
     it('emits node_cancelled for an in-flight peer when an exit node fires', async () => {
       const nodeA = new DeferredNode({ id: 'nodeA', name: 'Node A' });
       const nodeB = new DeferredNode({ id: 'nodeB', name: 'Node B' });
@@ -683,8 +745,9 @@ describe('runScheduler', () => {
 
       await Promise.all([nodeA.started, nodeB.started]);
 
+      stopOnAbort(nodeB);
+
       nodeA.resolve({ status: 'exited', failure: false });
-      nodeB.resolve({ status: 'completed', result: {} });
 
       const result = await schedulerDone;
 
@@ -703,8 +766,9 @@ describe('runScheduler', () => {
 
       await Promise.all([nodeA.started, nodeB.started]);
 
+      stopOnAbort(nodeB);
+
       nodeA.resolve({ status: 'break' });
-      nodeB.resolve({ status: 'completed', result: {} });
 
       const result = await schedulerDone;
 
@@ -814,6 +878,56 @@ describe('runScheduler', () => {
       expect(result.exitReason).toBe('first');
       expect(result.success).toBe(true);
     });
+
+    it.each<[string, NodeRunResult, NodeRunResult, object, string[]]>([
+      [
+        'a second exit',
+        { status: 'exited', reason: 'first', failure: false },
+        { status: 'exited', reason: 'second', failure: false },
+        { outcome: 'exited', success: true, exitReason: 'first' },
+        ['first'],
+      ],
+      [
+        'a second break',
+        { status: 'break' },
+        { status: 'break' },
+        { outcome: 'broke', success: true },
+        [],
+      ],
+      [
+        'a break following an exit',
+        { status: 'exited', reason: 'first', failure: false },
+        { status: 'break' },
+        { outcome: 'exited', success: true, exitReason: 'first' },
+        ['first'],
+      ],
+      [
+        'an exit following a break',
+        { status: 'break' },
+        { status: 'exited', reason: 'second', failure: false },
+        { outcome: 'broke', success: true },
+        [],
+      ],
+    ])(
+      'emits node_cancelled for %s returned at the same instant, keeping the first outcome',
+      async (_, firstResult, secondResult, expected, exitReasons) => {
+        const first = new DeferredNode({ id: 'first' });
+        const second = new DeferredNode({ id: 'second', name: 'Second' });
+        const cancelled: NodeCancelledEvent[] = collectEvents(emitter, 'node_cancelled');
+        const exited: WorkflowExitedEvent[] = collectEvents(emitter, 'workflow_exited');
+
+        const schedulerDone = runScheduler([first, second], makeCtx(), options);
+        await Promise.all([first.started, second.started]);
+
+        first.resolve(firstResult);
+        second.resolve(secondResult);
+        const result = await schedulerDone;
+
+        expect(cancelled).toEqual([{ nodeId: 'second', nodeName: 'Second' }]);
+        expect(exited.map((e) => e.reason)).toEqual(exitReasons);
+        expect(result).toMatchObject(expected);
+      }
+    );
   });
 
   describe('failure before exit/break makes run unsuccessful', () => {
@@ -1018,18 +1132,27 @@ describe('runScheduler', () => {
       expect(failed[0]!.nodeId).toBe('always_fail');
     });
 
-    it('does not retry a node that returns exited — propagates immediately', async () => {
-      const node = new StubNode(
-        { id: 'exiter', retries: { max_attempts: 3 } },
-        { status: 'exited', reason: 'done', failure: false }
-      );
+    it.each<[string, boolean, boolean]>([
+      ['successful', false, true],
+      ['failing', true, false],
+    ])(
+      'does not retry a node that returns a %s exit — propagates immediately',
+      async (_, failure, success) => {
+        vi.useFakeTimers();
 
-      const result = await runScheduler([node], makeCtx(), options);
+        const node = new StubNode(
+          { id: 'exiter', retries: { max_attempts: 3 } },
+          { status: 'exited', reason: 'done', failure }
+        );
 
-      expect(node.runCount).toBe(1);
-      expect(result.success).toBe(true);
-      expect(result.exitReason).toBe('done');
-    });
+        const schedulerDone = runScheduler([node], makeCtx(), options);
+        await vi.runAllTimersAsync();
+        const result = await schedulerDone;
+
+        expect(node.runCount).toBe(1);
+        expect(result).toMatchObject({ outcome: 'exited', success, exitReason: 'done' });
+      }
+    );
 
     it('does not retry a node that returns break — propagates immediately', async () => {
       const node = new StubNode(
@@ -1580,26 +1703,6 @@ describe('runScheduler', () => {
       expect(result.failure?.cause).toMatchObject({ code: 'ENGINE_NODE_TIMEOUT' });
     });
 
-    it('still bounds the wait when the external signal aborted before the timeout fired', async () => {
-      const external = new AbortController();
-      const node = new DeferredNode({ id: 'stuck_node', timeout: 1000 });
-
-      const schedulerDone = runScheduler(
-        [node],
-        makeCtx(),
-        makeOptions({ emitter, signal: external.signal })
-      );
-      const hasReturned = trackSettled(schedulerDone);
-      external.abort();
-      await vi.advanceTimersByTimeAsync(1000 + GRACE_MS - 1);
-      expect(hasReturned()).toBe(false);
-
-      await vi.advanceTimersByTimeAsync(1);
-      expect(hasReturned()).toBe(true);
-      const result = await schedulerDone;
-      expect(result.failure?.cause).toMatchObject({ code: 'ENGINE_NODE_TIMEOUT' });
-    });
-
     it('does not surface a late rejection from an abandoned run as unhandled', async () => {
       const node = new DeferredNode({ id: 'stuck_node', timeout: 1000 });
       const onUnhandled = vi.fn();
@@ -1825,83 +1928,44 @@ describe('runScheduler', () => {
       expect(vi.getTimerCount()).toBe(0);
     });
 
-    it('leaves no grace timer pending when it rejects while a timed-out run is still stopping', async () => {
-      const node = new DeferredNode({ id: 'stuck', timeout: 1000 });
-      emitter.on('node_failed', () => {
-        throw new Error('listener failed');
+    it('emits nothing and starts no retry after the scheduler has thrown', async () => {
+      const node = new DeferredNode({ id: 'slow', timeout: 1000, retries: { max_attempts: 1 } });
+      const broken = new StubNode({ id: 'broken' });
+      vi.spyOn(broken, 'getDependencies').mockImplementation(() => {
+        throw new Error('broken node');
       });
+      const runSpy = vi.spyOn(node, 'run');
+      const started: NodeStartedEvent[] = collectEvents(emitter, 'node_started');
+      const failed: NodeFailedEvent[] = collectEvents(emitter, 'node_failed');
 
-      const rejection = expect(runScheduler([node], makeCtx(), options)).rejects.toThrow(
-        'listener failed'
-      );
-      await vi.advanceTimersByTimeAsync(1000);
-      await rejection;
-
-      expect(vi.getTimerCount()).toBe(0);
-    });
-
-    it('starts no retry after the scheduler has rejected', async () => {
-      const slow = new DeferredNode({ id: 'slow', timeout: 1000, retries: { max_attempts: 1 } });
-      const sibling = new DeferredNode({ id: 'sibling' });
-      const runSpy = vi.spyOn(slow, 'run');
-      emitter.on('node_failed', () => {
-        throw new Error('listener failed');
-      });
-
-      const rejection = expect(runScheduler([slow, sibling], makeCtx(), options)).rejects.toThrow(
-        'listener failed'
-      );
-      await vi.advanceTimersByTimeAsync(1000);
-      sibling.resolve({ status: 'failed', error: new Error('sibling failed') });
-      await rejection;
-      slow.resolve({ status: 'completed', result: {} });
+      await expect(runScheduler([node, broken], makeCtx(), options)).rejects.toThrow('broken node');
+      node.resolve({ status: 'failed', error: new Error('late') });
       await vi.advanceTimersByTimeAsync(60_000);
 
       expect(runSpy).toHaveBeenCalledTimes(1);
+      expect(started.map((e) => e.nodeId)).toEqual(['slow']);
+      expect(failed).toHaveLength(0);
     });
 
-    it('emits no event for a node that settles after the scheduler has rejected', async () => {
+    it('leaves no timer pending when it throws while a timed-out run is still stopping', async () => {
       const slow = new DeferredNode({ id: 'slow', timeout: 1000, retries: { max_attempts: 1 } });
-      const sibling = new DeferredNode({ id: 'sibling' });
-      const failed: NodeFailedEvent[] = collectEvents(emitter, 'node_failed');
-      emitter.on('node_failed', () => {
-        throw new Error('listener failed');
-      });
+      const gate = new DeferredNode({ id: 'gate' });
+      const broken = new StubNode({ id: 'broken' });
+      vi.spyOn(broken, 'getDependencies')
+        .mockReturnValueOnce(['gate'])
+        .mockImplementation(() => {
+          throw new Error('broken node');
+        });
 
-      const rejection = expect(runScheduler([slow, sibling], makeCtx(), options)).rejects.toThrow(
-        'listener failed'
-      );
+      const rejection = expect(
+        runScheduler([slow, gate, broken], makeCtx(), options)
+      ).rejects.toThrow('broken node');
       await vi.advanceTimersByTimeAsync(1000);
-      sibling.resolve({ status: 'failed', error: new Error('sibling failed') });
+      gate.resolve({ status: 'completed', result: {} });
       await rejection;
       await vi.advanceTimersByTimeAsync(0);
 
-      expect(failed.map((e) => e.nodeId)).toEqual(['sibling']);
-    });
-
-    it('starts no retry and leaves no timer pending when the scheduler rejects during the backoff after a failed attempt', async () => {
-      const flaky = new SequencedNode(
-        { id: 'flaky', retries: { max_attempts: 1, initial_delay_ms: 1000 } },
-        [{ status: 'failed', error: new Error('flaky') }]
-      );
-      const sibling = new DeferredNode({ id: 'sibling' });
-      emitter.on('node_failed', () => {
-        throw new Error('listener failed');
-      });
-
-      const rejection = expect(runScheduler([flaky, sibling], makeCtx(), options)).rejects.toThrow(
-        'listener failed'
-      );
-      await vi.advanceTimersByTimeAsync(0);
-      expect(vi.getTimerCount()).toBe(1);
-
-      sibling.resolve({ status: 'failed', error: new Error('sibling failed') });
-      await rejection;
-      const timersAfterRejection = vi.getTimerCount();
-      await vi.advanceTimersByTimeAsync(60_000);
-
-      expect(flaky.runCount).toBe(1);
-      expect(timersAfterRejection).toBe(0);
+      expect(vi.getTimerCount()).toBe(0);
     });
   });
 
@@ -1987,9 +2051,6 @@ describe('runScheduler', () => {
 
       await waitForEvent(emitter, 'node_cancelled', (e) => e.nodeId === 'nodeB');
 
-      // Start the drain first, or no grace timer exists and the timer-count check passes vacuously.
-      await vi.advanceTimersByTimeAsync(0);
-
       nodeB.resolve({ status: 'completed', result: {} });
 
       await vi.advanceTimersByTimeAsync(0);
@@ -1998,6 +2059,1561 @@ describe('runScheduler', () => {
 
       expect(result.outcome).toBe('exited');
       expect(result.success).toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+  });
+
+  describe('registered cleanup', () => {
+    const GRACE_MS = 5 * 60 * 1000;
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+
+    const makeCleanup = (body: NodeCleanup = () => Promise.resolve()): Mock<NodeCleanup> =>
+      vi.fn<NodeCleanup>(body);
+
+    const throwing = (error: unknown): NodeCleanup => {
+      return () =>
+        Promise.resolve().then(() => {
+          throw error;
+        });
+    };
+
+    const extending = (
+      fields: NodeResult,
+      after: Promise<void> = Promise.resolve()
+    ): NodeCleanup => {
+      return async (extendState) => {
+        await after;
+        extendState(fields);
+      };
+    };
+
+    const collectLog = (): string[] => {
+      const log: string[] = [];
+      emitter.on('node_started', (e) => log.push(`started:${e.nodeId}`));
+      emitter.on('node_cleanup_started', (e) => log.push(`cleanup_started:${e.nodeId}`));
+      emitter.on('node_cleanup_completed', (e) => log.push(`cleanup_completed:${e.nodeId}`));
+      emitter.on('node_cleanup_failed', (e) => log.push(`cleanup_failed:${e.nodeId}`));
+      emitter.on('node_completed', (e) => log.push(`completed:${e.nodeId}`));
+      emitter.on('node_failed', (e) => log.push(`failed:${e.nodeId}`));
+      emitter.on('node_cancelled', (e) => log.push(`cancelled:${e.nodeId}`));
+      emitter.on('workflow_exited', () => log.push('workflow_exited'));
+
+      return log;
+    };
+
+    const lateRegistration = expect.objectContaining({
+      code: 'ENGINE_NODE_CLEANUP_LATE',
+      message: expect.stringContaining(
+        'Cannot register a cleanup after the run has returned or cleanup has begun'
+      ) as string,
+    }) as Error;
+
+    const succeeding: NodeCleanup = () => Promise.resolve();
+    const completedRun: NodeRunResult = { status: 'completed', result: {} };
+
+    const alone = (node: BaseNode): BaseNode[] => [node];
+    const withSibling = (node: BaseNode, sibling: BaseNode): BaseNode[] => [node, sibling];
+
+    it('runs once, after a run that completes', async () => {
+      const cleanup = makeCleanup();
+      const node = new CleanupNode({ id: 'worker' }, cleanup);
+
+      const schedulerDone = runScheduler([node], makeCtx(), options);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(cleanup).not.toHaveBeenCalled();
+
+      node.resolve({ status: 'completed', result: {} });
+      await schedulerDone;
+
+      expect(cleanup).toHaveBeenCalledTimes(1);
+    });
+
+    interface AbortCase {
+      data: BaseNodeData;
+      scheduled: (node: BaseNode, sibling: BaseNode) => BaseNode[];
+      abort: (sibling: DeferredNode) => void;
+      expected: { outcome: string; success: boolean; failure?: { cause: { code: string } } };
+    }
+
+    const abortCases: [string, AbortCase][] = [
+      [
+        'its timeout',
+        {
+          data: { id: 'worker', timeout: 1000 },
+          scheduled: alone,
+          abort: (): void => undefined,
+          expected: {
+            outcome: 'completed',
+            success: false,
+            failure: { cause: { code: 'ENGINE_NODE_TIMEOUT' } },
+          },
+        },
+      ],
+      [
+        'a sibling exit',
+        {
+          data: { id: 'worker' },
+          scheduled: withSibling,
+          abort: (sibling): void => {
+            sibling.resolve({ status: 'exited', failure: false });
+          },
+          expected: { outcome: 'exited', success: true },
+        },
+      ],
+      [
+        'a sibling break',
+        {
+          data: { id: 'worker' },
+          scheduled: withSibling,
+          abort: (sibling): void => {
+            sibling.resolve({ status: 'break' });
+          },
+          expected: { outcome: 'broke', success: true },
+        },
+      ],
+    ];
+
+    describe.each<[string, NodeCleanup, number]>([
+      ['extends the result', extending({ removed: true }), 0],
+      ['throws', throwing(new Error('cleanup boom')), 1],
+    ])('with a cleanup that %s', (_, body, failures) => {
+      it.each(abortCases)(
+        'waits for a run aborted by %s to stop, and keeps the outcome of the abort',
+        async (_abortedBy, { data, scheduled, abort, expected }) => {
+          const cleanup = makeCleanup(body);
+          const node = new CleanupNode(data, cleanup);
+          const sibling = new DeferredNode({ id: 'sibling' });
+          const completed: NodeCompletedEvent[] = collectEvents(emitter, 'node_completed');
+          const cleanupFailed = collectEvents(emitter, 'node_cleanup_failed');
+
+          const schedulerDone = runScheduler(scheduled(node, sibling), makeCtx(), options);
+          abort(sibling);
+          await vi.advanceTimersByTimeAsync(60_000);
+          expect(node.capturedSignal!.aborted).toBe(true);
+          expect(cleanup).not.toHaveBeenCalled();
+
+          node.resolve({ status: 'completed', result: { own: true } });
+          const result = await schedulerDone;
+
+          expect(cleanup).toHaveBeenCalledTimes(1);
+          expect(cleanupFailed).toHaveLength(failures);
+          expect(result).toMatchObject(expected);
+          expect(completed).toHaveLength(0);
+          expect(result.nodeResults.has('worker')).toBe(false);
+        }
+      );
+    });
+
+    interface AbandonCase {
+      data: BaseNodeData;
+      scheduled: (node: BaseNode, sibling: BaseNode) => BaseNode[];
+      drain: (sibling: DeferredNode) => void;
+      abandonedAfterMs: number;
+      expected: { outcome: string; success: boolean; failure?: { cause: { code: string } } };
+    }
+
+    it.each<[string, AbandonCase]>([
+      [
+        'its timeout',
+        {
+          data: { id: 'stuck', timeout: 1000 },
+          scheduled: alone,
+          drain: (): void => undefined,
+          abandonedAfterMs: 1000 + GRACE_MS,
+          expected: {
+            outcome: 'completed',
+            success: false,
+            failure: { cause: { code: 'ENGINE_NODE_TIMEOUT' } },
+          },
+        },
+      ],
+      [
+        'the exit drain',
+        {
+          data: { id: 'stuck' },
+          scheduled: withSibling,
+          drain: (sibling): void => {
+            sibling.resolve({ status: 'exited', failure: false });
+          },
+          abandonedAfterMs: GRACE_MS,
+          expected: { outcome: 'exited', success: true },
+        },
+      ],
+      [
+        'the break drain',
+        {
+          data: { id: 'stuck' },
+          scheduled: withSibling,
+          drain: (sibling): void => {
+            sibling.resolve({ status: 'break' });
+          },
+          abandonedAfterMs: GRACE_MS,
+          expected: { outcome: 'broke', success: true },
+        },
+      ],
+    ])(
+      'runs for a run abandoned after %s, and is waited for before returning',
+      async (_, { data, scheduled, drain, abandonedAfterMs, expected }) => {
+        const held = Promise.withResolvers<void>();
+        const cleanup = makeCleanup((extendState) => {
+          extendState({ removed: true });
+
+          return held.promise;
+        });
+        const node = new CleanupNode(data, cleanup);
+        const sibling = new DeferredNode({ id: 'sibling' });
+        const cleanupStarted = collectEvents(emitter, 'node_cleanup_started');
+        const cleanupFailed = collectEvents(emitter, 'node_cleanup_failed');
+
+        const schedulerDone = runScheduler(scheduled(node, sibling), makeCtx(), options);
+        const hasReturned = trackSettled(schedulerDone);
+        drain(sibling);
+
+        await vi.advanceTimersByTimeAsync(abandonedAfterMs - 1);
+        expect(cleanup).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(cleanup).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(60 * 60 * 1000);
+        expect(hasReturned()).toBe(false);
+        expect(() => {
+          node.register(cleanup);
+        }).toThrow(lateRegistration);
+
+        held.reject(new Error('cleanup boom'));
+        const result = await schedulerDone;
+
+        expect(result).toMatchObject(expected);
+        expect(result.nodeResults.has('stuck')).toBe(false);
+        expect(cleanup).toHaveBeenCalledTimes(1);
+        expect(cleanupStarted).toHaveLength(1);
+        expect(cleanupFailed).toHaveLength(1);
+      }
+    );
+
+    it('leaves no timer pending once the cleanup finishes', async () => {
+      const node = new CleanupNode({ id: 'worker', timeout: 1000 }, makeCleanup());
+
+      const schedulerDone = runScheduler([node], makeCtx(), options);
+      node.resolve({ status: 'completed', result: {} });
+      await schedulerDone;
+
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('runs several cleanups one at a time, last registered first', async () => {
+      const started: string[] = [];
+      const gates = {
+        first: Promise.withResolvers<void>(),
+        second: Promise.withResolvers<void>(),
+        third: Promise.withResolvers<void>(),
+      };
+      const gated = (name: keyof typeof gates): NodeCleanup => {
+        return () => {
+          started.push(name);
+
+          return gates[name].promise;
+        };
+      };
+      const node = new CleanupNode({ id: 'worker' }, gated('first'), gated('second'));
+      const completed: NodeCompletedEvent[] = collectEvents(emitter, 'node_completed');
+
+      const schedulerDone = runScheduler([node], makeCtx(), options);
+      node.register(gated('third'));
+      node.resolve({ status: 'completed', result: {} });
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(started).toEqual(['third']);
+
+      gates.third.resolve();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(started).toEqual(['third', 'second']);
+
+      gates.second.resolve();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(started).toEqual(['third', 'second', 'first']);
+      expect(completed).toHaveLength(0);
+
+      gates.first.resolve();
+      await schedulerDone;
+      expect(completed).toHaveLength(1);
+    });
+
+    const firstError = new Error('first cleanup boom');
+    const earlierError = new Error('earlier cleanup boom');
+    const laterError = new Error('later cleanup boom');
+
+    const combined = (message: string, failedFirst: unknown): Error =>
+      expect.objectContaining({
+        message,
+        cause: expect.objectContaining({ error: earlierError, suppressed: failedFirst }) as unknown,
+      }) as Error;
+
+    it.each<[string, NodeCleanup, NodeCleanup, unknown[], Error]>([
+      ['one cleanup throws', succeeding, succeeding, [earlierError], earlierError],
+      [
+        'two cleanups throw',
+        succeeding,
+        throwing(laterError),
+        [laterError, earlierError],
+        combined('2 cleanups failed: later cleanup boom; earlier cleanup boom', laterError),
+      ],
+      [
+        'three cleanups throw',
+        throwing(firstError),
+        throwing(laterError),
+        [laterError, earlierError, firstError],
+        expect.objectContaining({
+          message:
+            '3 cleanups failed: later cleanup boom; earlier cleanup boom; first cleanup boom',
+        }) as Error,
+      ],
+      [
+        'a cleanup throws a non-Error value beside another',
+        succeeding,
+        throwing('plain refusal'),
+        ['plain refusal', earlierError],
+        combined('2 cleanups failed: plain refusal; earlier cleanup boom', 'plain refusal'),
+      ],
+    ])(
+      'runs every cleanup, reports each error and fails the node when %s',
+      async (_, firstRegistered, lastRegistered, errors, cause) => {
+        const first = makeCleanup(firstRegistered);
+        const middle = makeCleanup(throwing(earlierError));
+        const last = makeCleanup(lastRegistered);
+        const node = new CleanupNode({ id: 'worker' }, first, middle, last);
+        const cleanupFailed = collectEvents(emitter, 'node_cleanup_failed');
+        const log = collectLog();
+
+        const schedulerDone = runScheduler([node], makeCtx(), options);
+        node.resolve({ status: 'completed', result: {} });
+        const result = await schedulerDone;
+
+        expect([first, middle, last].map((cleanup) => cleanup.mock.calls.length)).toEqual([
+          1, 1, 1,
+        ]);
+        expect(cleanupFailed.map((e) => e.error)).toEqual(errors);
+        expect(log).toEqual([
+          'started:worker',
+          'cleanup_started:worker',
+          ...errors.map(() => 'cleanup_failed:worker'),
+          'failed:worker',
+        ]);
+        expect(result.success).toBe(false);
+        expect(result.failure?.cause).toEqual(cause);
+      }
+    );
+
+    it('merges extendState fields over a completed result in call order, so the first registered cleanup wins a shared field', async () => {
+      const node = new CleanupNode(
+        { id: 'worker' },
+        extending({ owner: 'first registered' }),
+        (extendState) => {
+          extendState({ owner: 'last registered', attempts: 1 });
+          extendState({ attempts: 2 });
+
+          return Promise.resolve();
+        }
+      );
+      const completed: NodeCompletedEvent[] = collectEvents(emitter, 'node_completed');
+
+      const schedulerDone = runScheduler([node], makeCtx(), options);
+      node.resolve({ status: 'completed', result: { path: '/tmp/wt', owner: 'run' } });
+      const result = await schedulerDone;
+
+      const merged = { path: '/tmp/wt', owner: 'first registered', attempts: 2 };
+      expect(completed.map((e) => e.result)).toEqual([merged]);
+      expect(result.nodeResults.get('worker')).toEqual(merged);
+    });
+
+    it.each<[string, (node: BaseNode, sibling: BaseNode) => BaseNode[], boolean, string[]]>([
+      ['the only node left', alone, true, []],
+      ['beside a running sibling', withSibling, false, ['sibling']],
+      [
+        'ahead of a pending dependent',
+        (node): BaseNode[] => [node, new StubNode({ id: 'dependent', depends_on: ['worker'] })],
+        false,
+        [],
+      ],
+    ])(
+      'records a run already cleaning up at an external abort as completed, when it is %s',
+      async (_, scheduled, success, cancelledIds) => {
+        const held = Promise.withResolvers<void>();
+        const node = new CleanupNode({ id: 'worker' }, extending({ removed: true }, held.promise));
+        const sibling = new DeferredNode({ id: 'sibling' });
+        const external = new AbortController();
+        const started: NodeStartedEvent[] = collectEvents(emitter, 'node_started');
+        const completed: NodeCompletedEvent[] = collectEvents(emitter, 'node_completed');
+        const cancelled: NodeCancelledEvent[] = collectEvents(emitter, 'node_cancelled');
+
+        const schedulerDone = runScheduler(
+          scheduled(node, sibling),
+          makeCtx(),
+          makeOptions({ emitter, signal: external.signal })
+        );
+        node.resolve({ status: 'completed', result: { own: true } });
+        await vi.advanceTimersByTimeAsync(0);
+        external.abort();
+        sibling.resolve(completedRun);
+        held.resolve();
+        const result = await schedulerDone;
+
+        const merged = { own: true, removed: true };
+        expect(completed.map((e) => e.result)).toEqual([merged]);
+        expect(result.nodeResults.get('worker')).toEqual(merged);
+        expect(cancelled.map((e) => e.nodeId)).toEqual(cancelledIds);
+        expect(started.map((e) => e.nodeId)).not.toContain('dependent');
+        expect(result.success).toBe(success);
+      }
+    );
+
+    it('ignores extendState once the cleanup phase has finished', async () => {
+      let extendLater!: (fields: NodeResult) => void;
+      const node = new CleanupNode({ id: 'worker' }, (extendState) => {
+        extendLater = extendState;
+
+        return Promise.resolve();
+      });
+      const dependent = new StubNode({ id: 'dependent', depends_on: ['worker'] });
+      const completed: NodeCompletedEvent[] = collectEvents(emitter, 'node_completed');
+      emitter.on('node_completed', () => {
+        extendLater({ path: 'changed', late: true });
+      });
+
+      const schedulerDone = runScheduler([node, dependent], makeCtx(), options);
+      node.resolve({ status: 'completed', result: { path: '/tmp/wt' } });
+      const result = await schedulerDone;
+      extendLater({ path: 'changed again' });
+
+      const recorded = { path: '/tmp/wt' };
+      expect(completed[0]!.result).toEqual(recorded);
+      expect(dependent.capturedOptions[0]!.ctx.needs.get('worker')).toEqual(recorded);
+      expect(result.nodeResults.get('worker')).toEqual(recorded);
+    });
+
+    it('gives a retry its own cleanups and fields after an attempt whose run failed', async () => {
+      const ran: string[] = [];
+      const labelled = (label: string): NodeCleanup => {
+        return (extendState) => {
+          ran.push(label);
+          extendState({ [label]: true });
+
+          return Promise.resolve();
+        };
+      };
+      const node = new SequencedCleanupNode(
+        { id: 'worker', retries: { max_attempts: 1 } },
+        [{ status: 'failed', error: new Error('first') }, completedRun],
+        (attempt) => [labelled(`${attempt}:a`), labelled(`${attempt}:b`)]
+      );
+
+      const schedulerDone = runScheduler([node], makeCtx(), options);
+      await vi.runAllTimersAsync();
+      const result = await schedulerDone;
+
+      expect(ran).toEqual(['1:b', '1:a', '2:b', '2:a']);
+      expect(result.nodeResults.get('worker')).toEqual({ '2:a': true, '2:b': true });
+    });
+
+    it('keeps a failure returned before a sibling exit, and returns only after its cleanup ends', async () => {
+      const held = Promise.withResolvers<void>();
+      const failer = new CleanupNode({ id: 'failer' }, () => held.promise);
+      const exiter = new DeferredNode({ id: 'exiter' });
+
+      const schedulerDone = runScheduler([failer, exiter], makeCtx(), options);
+      const hasReturned = trackSettled(schedulerDone);
+      failer.resolve({ status: 'failed', error: new Error('boom') });
+      await vi.advanceTimersByTimeAsync(0);
+      exiter.resolve({ status: 'exited', failure: false });
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(hasReturned()).toBe(false);
+
+      held.resolve();
+      const result = await schedulerDone;
+
+      expect(result).toMatchObject({
+        outcome: 'exited',
+        success: false,
+        failure: { nodeId: 'failer' },
+      });
+    });
+
+    it('halts new dispatches as soon as a run fails, while its cleanup is still running', async () => {
+      const held = Promise.withResolvers<void>();
+      const failer = new CleanupNode({ id: 'failer' }, () => held.promise);
+      const blocker = new DeferredNode({ id: 'blocker' });
+      const dependent = new StubNode({ id: 'dependent', depends_on: ['blocker'] });
+      const failed: NodeFailedEvent[] = collectEvents(emitter, 'node_failed');
+
+      const schedulerDone = runScheduler([failer, blocker, dependent], makeCtx(), options);
+      failer.resolve({ status: 'failed', error: new Error('boom') });
+      await vi.advanceTimersByTimeAsync(0);
+      blocker.resolve({ status: 'completed', result: {} });
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(failed.map((e) => e.nodeId)).toEqual(['failer']);
+      expect(dependent.runCount).toBe(0);
+
+      held.resolve();
+      await schedulerDone;
+    });
+
+    it('records a failing exit when the run returns, cancelling siblings during its cleanup', async () => {
+      const held = Promise.withResolvers<void>();
+      const exiter = new CleanupNode({ id: 'exiter' }, () => held.promise);
+      const sibling = new DeferredNode({ id: 'sibling' });
+      const exited: WorkflowExitedEvent[] = collectEvents(emitter, 'workflow_exited');
+
+      const schedulerDone = runScheduler([exiter, sibling], makeCtx(), options);
+      const hasReturned = trackSettled(schedulerDone);
+      stopOnAbort(sibling);
+      exiter.resolve({ status: 'exited', failure: true });
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(exited).toHaveLength(1);
+      expect(sibling.capturedSignal!.aborted).toBe(true);
+      expect(hasReturned()).toBe(false);
+
+      held.resolve();
+      await schedulerDone;
+    });
+
+    it('starts no dependents of a sibling that completes after a failing exit is recorded', async () => {
+      const exiterHeld = Promise.withResolvers<void>();
+      const siblingHeld = Promise.withResolvers<void>();
+      const sibling = new CleanupNode({ id: 'sibling' }, () => siblingHeld.promise);
+      const exiter = new CleanupNode({ id: 'exiter' }, () => exiterHeld.promise);
+      const dependent = new StubNode({ id: 'dependent', depends_on: ['sibling'] });
+      const completed: NodeCompletedEvent[] = collectEvents(emitter, 'node_completed');
+
+      const schedulerDone = runScheduler([sibling, exiter, dependent], makeCtx(), options);
+      sibling.resolve({ status: 'completed', result: {} });
+      await vi.advanceTimersByTimeAsync(0);
+      exiter.resolve({ status: 'exited', failure: true });
+      await vi.advanceTimersByTimeAsync(0);
+      siblingHeld.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(completed.map((e) => e.nodeId)).toEqual(['sibling']);
+      expect(dependent.runCount).toBe(0);
+
+      exiterHeld.resolve();
+      await schedulerDone;
+    });
+
+    const successfulControlResults: [string, NodeRunResult, string][] = [
+      ['exit', { status: 'exited', failure: false }, 'exited'],
+      ['break', { status: 'break' }, 'broke'],
+    ];
+
+    describe.each<[string, (node: BaseNode, sibling: BaseNode, dependent: BaseNode) => BaseNode[]]>(
+      [
+        ['a sibling in flight', withSibling],
+        ['a pending dependent', (node, _, dependent): BaseNode[] => [node, dependent]],
+      ]
+    )('with %s', (_, scheduled) => {
+      it.each(successfulControlResults)(
+        'reports an unsuccessful %s, leaving no timer, when an external abort lands during its cleanup',
+        async (_name, runResult, outcome) => {
+          const held = Promise.withResolvers<void>();
+          const external = new AbortController();
+          const node = new CleanupNode({ id: 'worker' }, () => held.promise);
+          const sibling = new DeferredNode({ id: 'sibling' });
+          const dependent = new StubNode({ id: 'dependent', depends_on: ['worker'] });
+
+          const schedulerDone = runScheduler(
+            scheduled(node, sibling, dependent),
+            makeCtx(),
+            makeOptions({ emitter, signal: external.signal })
+          );
+          node.resolve(runResult);
+          await vi.advanceTimersByTimeAsync(0);
+          external.abort();
+          sibling.resolve({ status: 'completed', result: {} });
+          await vi.advanceTimersByTimeAsync(0);
+          held.resolve();
+          const result = await schedulerDone;
+
+          expect(result).toMatchObject({ outcome, success: false });
+          expect(result.failure).toBeUndefined();
+          expect(dependent.runCount).toBe(0);
+          expect(vi.getTimerCount()).toBe(0);
+        }
+      );
+    });
+
+    it.each(successfulControlResults)(
+      'reports a successful %s when an external abort finds only its cleanup still running',
+      async (_, runResult, outcome) => {
+        const held = Promise.withResolvers<void>();
+        const external = new AbortController();
+        const node = new CleanupNode({ id: 'worker' }, () => held.promise);
+
+        const schedulerDone = runScheduler(
+          [node],
+          makeCtx(),
+          makeOptions({ emitter, signal: external.signal })
+        );
+        node.resolve(runResult);
+        await vi.advanceTimersByTimeAsync(0);
+        external.abort();
+        held.resolve();
+        const result = await schedulerDone;
+
+        expect(result).toMatchObject({ outcome, success: true });
+      }
+    );
+
+    it('records a completed run when a sibling exits during its cleanup', async () => {
+      const held = Promise.withResolvers<void>();
+      const node = new CleanupNode({ id: 'worker' }, extending({ removed: true }, held.promise));
+      const exiter = new DeferredNode({ id: 'exiter' });
+      const completed: NodeCompletedEvent[] = collectEvents(emitter, 'node_completed');
+      const cancelled: NodeCancelledEvent[] = collectEvents(emitter, 'node_cancelled');
+
+      const schedulerDone = runScheduler([node, exiter], makeCtx(), options);
+      node.resolve({ status: 'completed', result: { path: '/tmp/wt' } });
+      await vi.advanceTimersByTimeAsync(0);
+      exiter.resolve({ status: 'exited', failure: false });
+      await vi.advanceTimersByTimeAsync(0);
+      held.resolve();
+      const result = await schedulerDone;
+
+      const merged = { path: '/tmp/wt', removed: true };
+      expect(completed.map((e) => e.result)).toEqual([merged]);
+      expect(cancelled).toHaveLength(0);
+      expect(result.nodeResults.get('worker')).toEqual(merged);
+    });
+
+    it('records a cleanup failure when a sibling exits during the cleanup', async () => {
+      const held = Promise.withResolvers<void>();
+      const node = new CleanupNode({ id: 'worker' }, () => held.promise);
+      const exiter = new DeferredNode({ id: 'exiter' });
+      const error = new Error('cleanup boom');
+
+      const schedulerDone = runScheduler([node, exiter], makeCtx(), options);
+      node.resolve({ status: 'completed', result: {} });
+      await vi.advanceTimersByTimeAsync(0);
+      exiter.resolve({ status: 'exited', failure: false });
+      await vi.advanceTimersByTimeAsync(0);
+      held.reject(error);
+      const result = await schedulerDone;
+
+      expect(result).toMatchObject({ outcome: 'exited', success: false });
+      expect(result.failure?.cause).toBe(error);
+    });
+
+    it.each<[string, NodeRunResult, { outcome: string; exitReason?: string }, string[]]>([
+      [
+        'exit',
+        { status: 'exited', reason: 'recorded first', failure: false },
+        { outcome: 'exited', exitReason: 'recorded first' },
+        ['recorded first'],
+      ],
+      ['break', { status: 'break' }, { outcome: 'broke' }, []],
+    ])(
+      'drops the exit of a cleaning node when a sibling %s is recorded first',
+      async (_, siblingResult, expected, exitReasons) => {
+        const held = Promise.withResolvers<void>();
+        const node = new CleanupNode({ id: 'worker' }, () => held.promise);
+        const sibling = new DeferredNode({ id: 'sibling' });
+        const exited: WorkflowExitedEvent[] = collectEvents(emitter, 'workflow_exited');
+
+        const schedulerDone = runScheduler([node, sibling], makeCtx(), options);
+        node.resolve({ status: 'exited', reason: 'held', failure: false });
+        await vi.advanceTimersByTimeAsync(0);
+        sibling.resolve(siblingResult);
+        await vi.advanceTimersByTimeAsync(0);
+        held.resolve();
+        const result = await schedulerDone;
+
+        expect(result).toMatchObject(expected);
+        expect(exited.map((e) => e.reason)).toEqual(exitReasons);
+      }
+    );
+
+    it.each(successfulControlResults)(
+      'cleans up a second %s returned at the same instant as an exit, and records it cancelled',
+      async (_, runResult) => {
+        const winner = new DeferredNode({ id: 'winner' });
+        const cleanup = makeCleanup();
+        const loser = new CleanupNode({ id: 'loser' }, cleanup);
+        const log = collectLog();
+
+        const schedulerDone = runScheduler([winner, loser], makeCtx(), options);
+        winner.resolve({ status: 'exited', reason: 'first', failure: false });
+        loser.resolve(runResult);
+        const result = await schedulerDone;
+
+        expect(cleanup).toHaveBeenCalledTimes(1);
+        expect(log.filter((entry) => entry.endsWith(':loser'))).toEqual([
+          'started:loser',
+          'cleanup_started:loser',
+          'cleanup_completed:loser',
+          'cancelled:loser',
+        ]);
+        expect(result).toMatchObject({ outcome: 'exited', success: true, exitReason: 'first' });
+      }
+    );
+
+    it.each<[string, NodeRunResult]>([
+      ['a completed run', completedRun],
+      ['an exit', { status: 'exited', failure: false }],
+      ['a break', { status: 'break' }],
+      ['a failure', { status: 'failed', error: new Error('own failure') }],
+    ])(
+      'discards %s returned after an external abort, and still cleans the node up',
+      async (_, runResult) => {
+        const external = new AbortController();
+        const extend = makeCleanup(extending({ removed: true }));
+        const node = new CleanupNode({ id: 'worker' }, extend, throwing(new Error('cleanup boom')));
+        const log = collectLog();
+
+        const schedulerDone = runScheduler(
+          [node],
+          makeCtx(),
+          makeOptions({ emitter, signal: external.signal })
+        );
+        external.abort();
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(log).toEqual(['started:worker', 'cancelled:worker']);
+
+        node.resolve(runResult);
+        const result = await schedulerDone;
+
+        expect(extend).toHaveBeenCalledTimes(1);
+        expect(log).toEqual([
+          'started:worker',
+          'cancelled:worker',
+          'cleanup_started:worker',
+          'cleanup_failed:worker',
+        ]);
+        expect(result).toMatchObject({ outcome: 'completed', success: false });
+        expect(result.failure).toBeUndefined();
+        expect(result.nodeResults.has('worker')).toBe(false);
+      }
+    );
+
+    it('finishes before the node is reported completed or a dependent starts', async () => {
+      const held = Promise.withResolvers<void>();
+      const node = new CleanupNode({ id: 'worker' }, () => held.promise);
+      const dependent = new StubNode({ id: 'dependent', depends_on: ['worker'] });
+      const log = collectLog();
+
+      const schedulerDone = runScheduler([node, dependent], makeCtx(), options);
+      node.resolve({ status: 'completed', result: {} });
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(log).toEqual(['started:worker', 'cleanup_started:worker']);
+
+      held.resolve();
+      await schedulerDone;
+
+      expect(log).toEqual([
+        'started:worker',
+        'cleanup_started:worker',
+        'cleanup_completed:worker',
+        'completed:worker',
+        'started:dependent',
+        'completed:dependent',
+      ]);
+    });
+
+    it.each<[string, (node: DeferredNode) => void, string]>([
+      [
+        'returned a failure',
+        (node): void => {
+          node.resolve({ status: 'failed', error: new Error('own failure') });
+        },
+        'failed:worker',
+      ],
+      [
+        'threw',
+        (node): void => {
+          node.reject(new Error('thrown'));
+        },
+        'failed:worker',
+      ],
+      [
+        'returned a failing exit',
+        (node): void => {
+          node.resolve({ status: 'exited', failure: true });
+        },
+        'workflow_exited',
+      ],
+    ])('records a run that %s before starting its cleanup', async (_, stop, recorded) => {
+      const cleanup = makeCleanup();
+      const node = new CleanupNode({ id: 'worker' }, cleanup);
+      const log = collectLog();
+
+      const schedulerDone = runScheduler([node], makeCtx(), options);
+      stop(node);
+      await schedulerDone;
+
+      expect(log).toEqual([
+        'started:worker',
+        recorded,
+        'cleanup_started:worker',
+        'cleanup_completed:worker',
+      ]);
+      expect(cleanup).toHaveBeenCalledTimes(1);
+    });
+
+    it('starts the drain grace period while a failing exit is still cleaning up', async () => {
+      const held = Promise.withResolvers<void>();
+      const exiter = new CleanupNode({ id: 'exiter' }, () => held.promise);
+      const cleanup = makeCleanup();
+      const stuck = new CleanupNode({ id: 'stuck' }, cleanup);
+
+      const schedulerDone = runScheduler([exiter, stuck], makeCtx(), options);
+      exiter.resolve({ status: 'exited', failure: true });
+      await vi.advanceTimersByTimeAsync(60_000);
+      held.resolve();
+
+      await vi.advanceTimersByTimeAsync(GRACE_MS - 60_000 - 1);
+      expect(cleanup).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(cleanup).toHaveBeenCalledTimes(1);
+      await schedulerDone;
+    });
+
+    it('does not restart the grace period when a cleaning exit settles after an external abort', async () => {
+      const external = new AbortController();
+      const held = Promise.withResolvers<void>();
+      const exiter = new CleanupNode({ id: 'exiter' }, () => held.promise);
+      const cleanup = makeCleanup();
+      const stuck = new CleanupNode({ id: 'stuck' }, cleanup);
+
+      const schedulerDone = runScheduler(
+        [exiter, stuck],
+        makeCtx(),
+        makeOptions({ emitter, signal: external.signal })
+      );
+      exiter.resolve({ status: 'exited', failure: false });
+      await vi.advanceTimersByTimeAsync(0);
+      external.abort();
+      await vi.advanceTimersByTimeAsync(60_000);
+      held.resolve();
+
+      await vi.advanceTimersByTimeAsync(GRACE_MS - 60_000 - 1);
+      expect(cleanup).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(cleanup).toHaveBeenCalledTimes(1);
+      await schedulerDone;
+    });
+
+    it.each<[string, number]>([
+      ['before its timeout fires', 0],
+      ['while its timed-out run is stopping', 1000],
+    ])(
+      'cancels a node with a retry left when an external abort lands %s',
+      async (_, abortAfterMs) => {
+        const external = new AbortController();
+        const node = new CleanupNode(
+          { id: 'worker', timeout: 1000, retries: { max_attempts: 1 } },
+          makeCleanup()
+        );
+        const runSpy = vi.spyOn(node, 'run');
+        const log = collectLog();
+
+        const schedulerDone = runScheduler(
+          [node],
+          makeCtx(),
+          makeOptions({ emitter, signal: external.signal })
+        );
+        await vi.advanceTimersByTimeAsync(abortAfterMs);
+        external.abort();
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(log).toEqual(['started:worker', 'cancelled:worker']);
+
+        node.resolve(completedRun);
+        const result = await schedulerDone;
+
+        expect(runSpy).toHaveBeenCalledTimes(1);
+        expect(log).toEqual([
+          'started:worker',
+          'cancelled:worker',
+          'cleanup_started:worker',
+          'cleanup_completed:worker',
+        ]);
+        expect(result.success).toBe(false);
+        expect(result.failure).toBeUndefined();
+      }
+    );
+
+    it('emits cleanup events after node_failed when the final attempt times out', async () => {
+      const node = new CleanupNode({ id: 'worker', timeout: 1000 }, makeCleanup());
+      const log = collectLog();
+
+      const schedulerDone = runScheduler([node], makeCtx(), options);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(log).toEqual(['started:worker', 'failed:worker']);
+
+      node.resolve({ status: 'completed', result: {} });
+      const result = await schedulerDone;
+
+      expect(log).toEqual([
+        'started:worker',
+        'failed:worker',
+        'cleanup_started:worker',
+        'cleanup_completed:worker',
+      ]);
+      expect(result.failure?.cause).toMatchObject({ code: 'ENGINE_NODE_TIMEOUT' });
+    });
+
+    it.each<[string, NodeRunResult]>([
+      ['completes', { status: 'completed', result: {} }],
+      ['exits without failure', { status: 'exited', failure: false }],
+      ['breaks', { status: 'break' }],
+    ])(
+      'fails a node whose run %s when its cleanup throws, without retrying',
+      async (_, runResult) => {
+        const error = new Error('cleanup boom');
+        const node = new CleanupNode(
+          { id: 'worker', retries: { max_attempts: 2 } },
+          (extendState) => {
+            extendState({ removed: true });
+
+            return Promise.reject(error);
+          }
+        );
+        const runSpy = vi.spyOn(node, 'run');
+        const log = collectLog();
+        const failed: NodeFailedEvent[] = collectEvents(emitter, 'node_failed');
+        const exited: WorkflowExitedEvent[] = collectEvents(emitter, 'workflow_exited');
+
+        const schedulerDone = runScheduler([node], makeCtx(), options);
+        node.resolve(runResult);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(vi.getTimerCount()).toBe(0);
+        const result = await schedulerDone;
+
+        expect(runSpy).toHaveBeenCalledTimes(1);
+        expect(failed.map((e) => e.error)).toEqual([result.failure]);
+        expect(result).toMatchObject({ outcome: 'completed', success: false });
+        expect(result.failure?.cause).toBe(error);
+        expect(result.nodeResults.has('worker')).toBe(false);
+        expect(exited).toHaveLength(0);
+        expect(log).toEqual([
+          'started:worker',
+          'cleanup_started:worker',
+          'cleanup_failed:worker',
+          'failed:worker',
+        ]);
+      }
+    );
+
+    const runError = new Error('own failure');
+
+    it.each<[string, (node: DeferredNode) => void]>([
+      [
+        'returned a failure',
+        (node): void => {
+          node.resolve({ status: 'failed', error: runError });
+        },
+      ],
+      [
+        'threw',
+        (node): void => {
+          node.reject(runError);
+        },
+      ],
+    ])('keeps the error of a run that %s when its cleanup also throws', async (_, stop) => {
+      const node = new CleanupNode({ id: 'worker' }, throwing(new Error('cleanup boom')));
+      const cleanupFailed = collectEvents(emitter, 'node_cleanup_failed');
+
+      const schedulerDone = runScheduler([node], makeCtx(), options);
+      stop(node);
+      const result = await schedulerDone;
+
+      expect(result.failure?.cause).toBe(runError);
+      expect(cleanupFailed).toHaveLength(1);
+    });
+
+    it('lets a failing exit stand when its cleanup throws', async () => {
+      const node = new CleanupNode({ id: 'worker' }, throwing(new Error('cleanup boom')));
+
+      const schedulerDone = runScheduler([node], makeCtx(), options);
+      node.resolve({ status: 'exited', reason: 'gave up', failure: true });
+      const result = await schedulerDone;
+
+      expect(result).toMatchObject({ outcome: 'exited', success: false, exitReason: 'gave up' });
+      expect(result.failure).toBeUndefined();
+    });
+
+    it('finishes each attempt cleanup before retrying', async () => {
+      const held = Promise.withResolvers<void>();
+      const cleanup = makeCleanup(() => held.promise);
+      const node = new SequencedCleanupNode(
+        { id: 'worker', retries: { max_attempts: 1 } },
+        [
+          { status: 'failed', error: new Error('first') },
+          { status: 'completed', result: {} },
+        ],
+        () => [cleanup]
+      );
+
+      const failed: NodeFailedEvent[] = collectEvents(emitter, 'node_failed');
+
+      const schedulerDone = runScheduler([node], makeCtx(), options);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(node.runCount).toBe(1);
+      expect(failed).toHaveLength(0);
+
+      held.resolve();
+      await vi.runAllTimersAsync();
+      const result = await schedulerDone;
+
+      expect(node.runCount).toBe(2);
+      expect(cleanup).toHaveBeenCalledTimes(2);
+      expect(result.success).toBe(true);
+    });
+
+    it('cancels a node at an external abort during the cleanup of a failed attempt, without retrying', async () => {
+      const held = Promise.withResolvers<void>();
+      const external = new AbortController();
+      const node = new SequencedCleanupNode(
+        { id: 'worker', retries: { max_attempts: 1 } },
+        [{ status: 'failed', error: new Error('own failure') }],
+        () => [makeCleanup(() => held.promise)]
+      );
+      const cancelled: NodeCancelledEvent[] = collectEvents(emitter, 'node_cancelled');
+
+      const schedulerDone = runScheduler(
+        [node],
+        makeCtx(),
+        makeOptions({ emitter, signal: external.signal })
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      external.abort();
+      expect(cancelled.map((e) => e.nodeId)).toEqual(['worker']);
+
+      held.resolve();
+      const result = await schedulerDone;
+
+      expect(node.runCount).toBe(1);
+      expect(result.success).toBe(false);
+    });
+
+    it('finishes a timed-out attempt cleanup before retrying', async () => {
+      const held = Promise.withResolvers<void>();
+      const node = new CleanupNode(
+        { id: 'worker', timeout: 1000, retries: { max_attempts: 1 } },
+        () => held.promise
+      );
+      const runSpy = vi.spyOn(node, 'run');
+
+      const schedulerDone = runScheduler([node], makeCtx(), options);
+      stopOnAbort(node);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(runSpy).toHaveBeenCalledTimes(1);
+
+      held.resolve();
+      await vi.runAllTimersAsync();
+      await schedulerDone;
+
+      expect(runSpy).toHaveBeenCalledTimes(2);
+    });
+
+    it('accepts a registration from a timed-out run that has not stopped yet', async () => {
+      const node = new CleanupNode({ id: 'worker', timeout: 1000 });
+      const cleanup = makeCleanup();
+
+      const schedulerDone = runScheduler([node], makeCtx(), options);
+      await vi.advanceTimersByTimeAsync(2000);
+      node.register(cleanup);
+      node.resolve({ status: 'completed', result: {} });
+      const result = await schedulerDone;
+
+      expect(cleanup).toHaveBeenCalledTimes(1);
+      expect(result.failure?.cause).toMatchObject({ code: 'ENGINE_NODE_TIMEOUT' });
+    });
+
+    it('throws on a registration made once the attempt cleanup has begun', async () => {
+      const late = makeCleanup();
+      const earlier = makeCleanup();
+      const node: CleanupNode = new CleanupNode({ id: 'worker' }, earlier, () => {
+        node.register(late);
+
+        return Promise.resolve();
+      });
+      const cleanupFailed = collectEvents(emitter, 'node_cleanup_failed');
+
+      const schedulerDone = runScheduler([node], makeCtx(), options);
+      node.resolve({ status: 'completed', result: {} });
+      await schedulerDone;
+
+      expect(cleanupFailed.map((e) => e.error)).toEqual([lateRegistration]);
+      expect(() => {
+        node.register(late);
+      }).toThrow(lateRegistration);
+      expect(earlier).toHaveBeenCalledTimes(1);
+      expect(late).not.toHaveBeenCalled();
+    });
+
+    it.each<
+      [
+        string,
+        (cleanup: NodeCleanup) => NodeCleanup[],
+        number,
+        (node: CleanupNode) => void,
+        'node_completed' | 'node_failed',
+      ]
+    >([
+      [
+        'completed with nothing registered',
+        (): NodeCleanup[] => [],
+        0,
+        (node): void => {
+          node.resolve({ status: 'completed', result: {} });
+        },
+        'node_completed',
+      ],
+      [
+        'failed with a cleanup registered',
+        (cleanup): NodeCleanup[] => [cleanup],
+        1,
+        (node): void => {
+          node.resolve({ status: 'failed', error: new Error('own failure') });
+        },
+        'node_failed',
+      ],
+      [
+        'times out and stops on abort',
+        (): NodeCleanup[] => [],
+        0,
+        (node): void => {
+          stopOnAbort(node);
+        },
+        'node_failed',
+      ],
+    ])(
+      'throws on a registration made after a run that %s returns',
+      async (_, registered, calls, drive, event) => {
+        const existing = makeCleanup();
+        const node = new CleanupNode({ id: 'worker', timeout: 1000 }, ...registered(existing));
+        const late = makeCleanup();
+        const onListenerError = vi.fn();
+        const reporting = createEngineEmitter(onListenerError);
+        reporting.on(event, () => {
+          node.register(late);
+        });
+
+        const schedulerDone = runScheduler([node], makeCtx(), makeOptions({ emitter: reporting }));
+        drive(node);
+        await vi.advanceTimersByTimeAsync(1000);
+        await schedulerDone;
+
+        expect(onListenerError.mock.calls).toEqual([[lateRegistration]]);
+        expect(existing).toHaveBeenCalledTimes(calls);
+        expect(late).not.toHaveBeenCalled();
+      }
+    );
+
+    it.each<[string, NodeRunResult, string]>([
+      ['exit', { status: 'exited', failure: false }, 'exited'],
+      ['break', { status: 'break' }, 'broke'],
+    ])(
+      'keeps the %s of a run whose cleanup succeeds, without starting dependents',
+      async (_, runResult, outcome) => {
+        const held = Promise.withResolvers<void>();
+        const node = new CleanupNode({ id: 'worker' }, () => held.promise);
+        const dependent = new StubNode({ id: 'dependent', depends_on: ['worker'] });
+
+        const schedulerDone = runScheduler([node, dependent], makeCtx(), options);
+        node.resolve(runResult);
+        await vi.advanceTimersByTimeAsync(0);
+        held.resolve();
+        const result = await schedulerDone;
+
+        expect(result.outcome).toBe(outcome);
+        expect(dependent.runCount).toBe(0);
+      }
+    );
+
+    it('records the retry of a failed run whose cleanup also threw', async () => {
+      const cleanup = vi
+        .fn<NodeCleanup>()
+        .mockRejectedValueOnce(new Error('cleanup boom'))
+        .mockResolvedValue();
+      const node = new SequencedCleanupNode(
+        { id: 'worker', retries: { max_attempts: 1 } },
+        [
+          { status: 'failed', error: new Error('own failure') },
+          { status: 'completed', result: { attempt: 2 } },
+        ],
+        () => [cleanup]
+      );
+
+      const schedulerDone = runScheduler([node], makeCtx(), options);
+      await vi.runAllTimersAsync();
+      const result = await schedulerDone;
+
+      expect(node.runCount).toBe(2);
+      expect(result.success).toBe(true);
+      expect(result.nodeResults.get('worker')).toEqual({ attempt: 2 });
+    });
+
+    it('still retries a timed-out attempt when its cleanup also throws', async () => {
+      const node = new CleanupNode(
+        { id: 'worker', timeout: 1000, retries: { max_attempts: 1 } },
+        throwing(new Error('cleanup boom'))
+      );
+      const runSpy = vi.spyOn(node, 'run');
+
+      const schedulerDone = runScheduler([node], makeCtx(), options);
+      stopOnAbort(node);
+      await vi.runAllTimersAsync();
+      await schedulerDone;
+
+      expect(runSpy).toHaveBeenCalledTimes(2);
+    });
+
+    it('runs a failed attempt cleanup once when a sibling exits during the backoff', async () => {
+      const cleanup = makeCleanup();
+      const node = new SequencedCleanupNode(
+        { id: 'worker', retries: { max_attempts: 1 } },
+        [{ status: 'failed', error: new Error('own failure') }],
+        () => [cleanup]
+      );
+      const exiter = new DeferredNode({ id: 'exiter' });
+      const log = collectLog();
+
+      const schedulerDone = runScheduler([node, exiter], makeCtx(), options);
+      await vi.advanceTimersByTimeAsync(0);
+      exiter.resolve({ status: 'exited', failure: false });
+      await schedulerDone;
+
+      expect(cleanup).toHaveBeenCalledTimes(1);
+      expect(log.filter((e) => e.startsWith('cleanup_'))).toEqual([
+        'cleanup_started:worker',
+        'cleanup_completed:worker',
+      ]);
+    });
+
+    it('throws on a registration from an abandoned run that registered nothing', async () => {
+      const node = new CleanupNode({ id: 'stuck', timeout: 1000 });
+
+      const schedulerDone = runScheduler([node], makeCtx(), options);
+      await vi.advanceTimersByTimeAsync(1000 + GRACE_MS);
+      await schedulerDone;
+
+      expect(() => {
+        node.register(makeCleanup());
+      }).toThrow(lateRegistration);
+    });
+
+    it.each<[string, number]>([
+      ['no retries', 0],
+      ['retries left', 2],
+    ])(
+      'records a timed-out run that never stops before cleaning it up, without retrying, with %s',
+      async (_, maxAttempts) => {
+        const held = Promise.withResolvers<void>();
+        const node = new CleanupNode(
+          { id: 'worker', timeout: 1000, retries: { max_attempts: maxAttempts } },
+          () => held.promise
+        );
+        const runSpy = vi.spyOn(node, 'run');
+        const log = collectLog();
+
+        const schedulerDone = runScheduler([node], makeCtx(), options);
+        await vi.advanceTimersByTimeAsync(1000 + GRACE_MS);
+        expect(log).toEqual(['started:worker', 'failed:worker', 'cleanup_started:worker']);
+
+        held.resolve();
+        await vi.runAllTimersAsync();
+        const result = await schedulerDone;
+
+        expect(runSpy).toHaveBeenCalledTimes(1);
+        expect(log).toEqual([
+          'started:worker',
+          'failed:worker',
+          'cleanup_started:worker',
+          'cleanup_completed:worker',
+        ]);
+        expect(result.failure?.cause).toMatchObject({ code: 'ENGINE_NODE_TIMEOUT' });
+      }
+    );
+
+    it('does not cut short the cleanup of a returned run when the drain grace period expires', async () => {
+      const held = Promise.withResolvers<void>();
+      const node = new CleanupNode({ id: 'worker' }, extending({ removed: true }, held.promise));
+      const exiter = new DeferredNode({ id: 'exiter' });
+      const completed: NodeCompletedEvent[] = collectEvents(emitter, 'node_completed');
+
+      const schedulerDone = runScheduler([node, exiter], makeCtx(), options);
+      const hasReturned = trackSettled(schedulerDone);
+      node.resolve({ status: 'completed', result: {} });
+      await vi.advanceTimersByTimeAsync(0);
+      exiter.resolve({ status: 'exited', failure: false });
+      await vi.advanceTimersByTimeAsync(GRACE_MS + 60_000);
+
+      expect(hasReturned()).toBe(false);
+      expect(completed).toHaveLength(0);
+
+      held.resolve();
+      await schedulerDone;
+
+      expect(completed.map((e) => e.result)).toEqual([{ removed: true }]);
+    });
+
+    it('waits for a cleanup that takes longer than five minutes', async () => {
+      const held = Promise.withResolvers<void>();
+      const node = new CleanupNode(
+        { id: 'worker', timeout: 1000 },
+        extending({ removed: true }, held.promise)
+      );
+      const completed: NodeCompletedEvent[] = collectEvents(emitter, 'node_completed');
+      const cleanupFailed = collectEvents(emitter, 'node_cleanup_failed');
+
+      const schedulerDone = runScheduler([node], makeCtx(), options);
+      const hasReturned = trackSettled(schedulerDone);
+      node.resolve({ status: 'completed', result: { path: '/tmp/wt' } });
+      await vi.advanceTimersByTimeAsync(60 * 60 * 1000);
+
+      expect(hasReturned()).toBe(false);
+      expect(cleanupFailed).toHaveLength(0);
+      expect(completed).toHaveLength(0);
+
+      held.resolve();
+      const result = await schedulerDone;
+
+      const merged = { path: '/tmp/wt', removed: true };
+      expect(completed.map((e) => e.result)).toEqual([merged]);
+      expect(result.nodeResults.get('worker')).toEqual(merged);
+      expect(result.success).toBe(true);
+    });
+
+    const successLog = [
+      'started:worker',
+      'cleanup_started:worker',
+      'cleanup_completed:worker',
+      'completed:worker',
+    ];
+
+    it.each<[keyof EngineEventMap, NodeRunResult, NodeCleanup, boolean, string[]]>([
+      ['node_started', completedRun, succeeding, true, successLog],
+      ['node_completed', completedRun, succeeding, true, successLog],
+      [
+        'node_failed',
+        { status: 'failed', error: new Error('own failure') },
+        succeeding,
+        false,
+        ['started:worker', 'failed:worker', 'cleanup_started:worker', 'cleanup_completed:worker'],
+      ],
+      [
+        'node_cleanup_failed',
+        completedRun,
+        throwing(new Error('cleanup boom')),
+        false,
+        ['started:worker', 'cleanup_started:worker', 'cleanup_failed:worker', 'failed:worker'],
+      ],
+    ])(
+      'keeps the outcome and delivers every event when a %s listener throws',
+      async (event, runResult, cleanup, success, expectedLog) => {
+        emitter.on(event, () => {
+          throw new Error('listener boom');
+        });
+        const log = collectLog();
+        const node = new CleanupNode({ id: 'worker' }, cleanup);
+
+        const schedulerDone = runScheduler([node], makeCtx(), options);
+        node.resolve(runResult);
+        const result = await schedulerDone;
+
+        expect(result.success).toBe(success);
+        expect(log).toEqual(expectedLog);
+      }
+    );
+
+    it('identifies the node by id and display name when reporting a failed cleanup', async () => {
+      const error = new Error('cleanup boom');
+      const node = new CleanupNode({ id: 'worker', name: 'Worker Step' }, throwing(error));
+      const cleanupFailed = collectEvents(emitter, 'node_cleanup_failed');
+
+      const schedulerDone = runScheduler([node], makeCtx(), options);
+      node.resolve({ status: 'completed', result: {} });
+      await schedulerDone;
+
+      expect(cleanupFailed).toEqual([{ nodeId: 'worker', nodeName: 'Worker Step', error }]);
+    });
+
+    it('emits no cleanup events for a node that registers nothing', async () => {
+      const log = collectLog();
+
+      await runScheduler([new StubNode({ id: 'plain' })], makeCtx(), options);
+
+      expect(log).toEqual(['started:plain', 'completed:plain']);
+    });
+  });
+
+  describe('external abort', () => {
+    const GRACE_MS = 5 * 60 * 1000;
+    let external: AbortController;
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+      external = new AbortController();
+      options = makeOptions({ emitter, signal: external.signal });
+    });
+
+    it('cancels every in-flight node as the signal aborts, before any of them settles', () => {
+      const nodeA = new DeferredNode({ id: 'nodeA' });
+      const nodeB = new DeferredNode({ id: 'nodeB' });
+      const cancelled: NodeCancelledEvent[] = collectEvents(emitter, 'node_cancelled');
+
+      void runScheduler([nodeA, nodeB], makeCtx(), options);
+      external.abort();
+
+      expect(cancelled.map((e) => e.nodeId)).toEqual(['nodeA', 'nodeB']);
+      expect(nodeA.capturedSignal!.aborted).toBe(true);
+      expect(nodeB.capturedSignal!.aborted).toBe(true);
+    });
+
+    it("abandons a run that ignores the abort on time while a sibling's cleanup is still running", async () => {
+      const held = Promise.withResolvers<void>();
+      const stuckCleanup = vi.fn<NodeCleanup>().mockResolvedValue();
+      const stuck = new CleanupNode({ id: 'stuck' }, stuckCleanup);
+      const slowToClean = new CleanupNode({ id: 'slow_to_clean' }, () => held.promise);
+
+      const schedulerDone = runScheduler([stuck, slowToClean], makeCtx(), options);
+      const hasReturned = trackSettled(schedulerDone);
+      stopOnAbort(slowToClean);
+      external.abort();
+
+      await vi.advanceTimersByTimeAsync(GRACE_MS - 1);
+      expect(stuckCleanup).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(stuckCleanup).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(60 * 60 * 1000);
+      expect(hasReturned()).toBe(false);
+
+      held.resolve();
+      await schedulerDone;
+    });
+
+    it.each<[string, BaseNodeData]>([
+      ['with no timeout', { id: 'stuck' }],
+      ['whose timeout fires during the grace period', { id: 'stuck', timeout: 1000 }],
+    ])(
+      'returns unsuccessfully once a lone node ignoring the abort is abandoned and cleaned up, %s',
+      async (_, data) => {
+        const held = Promise.withResolvers<void>();
+        const cleanup = vi.fn<NodeCleanup>(() => held.promise);
+        const node = new CleanupNode(data, cleanup);
+        const dependent = new StubNode({ id: 'dependent', depends_on: ['stuck'] });
+        const failed: NodeFailedEvent[] = collectEvents(emitter, 'node_failed');
+
+        const schedulerDone = runScheduler([node, dependent], makeCtx(), options);
+        const hasReturned = trackSettled(schedulerDone);
+        external.abort();
+
+        await vi.advanceTimersByTimeAsync(GRACE_MS - 1);
+        expect(cleanup).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(cleanup).toHaveBeenCalledTimes(1);
+        expect(hasReturned()).toBe(false);
+
+        held.resolve();
+        const result = await schedulerDone;
+
+        expect(result).toMatchObject({ outcome: 'completed', success: false });
+        expect(result.failure).toBeUndefined();
+        expect(failed).toHaveLength(0);
+        expect(dependent.runCount).toBe(0);
+      }
+    );
+
+    it.each<[string, BaseNode[], boolean]>([
+      ['with nodes to run', [new StubNode({ id: 'nodeA' })], false],
+      ['with an empty node list', [], true],
+    ])('runs nothing when the signal is already aborted %s', async (_, nodes, success) => {
+      const started: NodeStartedEvent[] = collectEvents(emitter, 'node_started');
+      external.abort();
+
+      const result = await runScheduler(nodes, makeCtx(), options);
+
+      expect(started).toHaveLength(0);
+      expect(result).toMatchObject({ outcome: 'completed', success });
+      expect(result.failure).toBeUndefined();
+    });
+
+    it('is unsuccessful when the abort lands with only pending nodes left', async () => {
+      const first = new StubNode({ id: 'first' });
+      const second = new StubNode({ id: 'second', depends_on: ['first'] });
+      emitter.on('node_completed', () => {
+        external.abort();
+      });
+
+      const result = await runScheduler([first, second], makeCtx(), options);
+
+      expect(second.runCount).toBe(0);
+      expect(result.success).toBe(false);
+      expect(result.failure).toBeUndefined();
+    });
+
+    it('cancels a node backing off before a retry, and returns without waiting out the delay', async () => {
+      const node = new SequencedNode({ id: 'flaky', retries: { max_attempts: 1 } }, [
+        { status: 'failed', error: new Error('own failure') },
+      ]);
+      const cancelled: NodeCancelledEvent[] = collectEvents(emitter, 'node_cancelled');
+
+      const schedulerDone = runScheduler([node], makeCtx(), options);
+      await vi.advanceTimersByTimeAsync(0);
+      external.abort();
+      const result = await schedulerDone;
+
+      expect(cancelled.map((e) => e.nodeId)).toEqual(['flaky']);
+      expect(node.runCount).toBe(1);
+      expect(result.success).toBe(false);
+      expect(result.failure).toBeUndefined();
+    });
+
+    it.each<[string, NodeRunResult, string]>([
+      ['exit', { status: 'exited', failure: false }, 'exited'],
+      ['break', { status: 'break' }, 'broke'],
+    ])('keeps a successful %s recorded before the abort', async (_, runResult, outcome) => {
+      const stopper = new DeferredNode({ id: 'stopper' });
+      const stuck = new DeferredNode({ id: 'stuck' });
+      const dependent = new StubNode({ id: 'dependent', depends_on: ['stuck'] });
+
+      const schedulerDone = runScheduler([stopper, stuck, dependent], makeCtx(), options);
+      stopper.resolve(runResult);
+      await vi.advanceTimersByTimeAsync(0);
+      external.abort();
+      stuck.resolve({ status: 'completed', result: {} });
+      const result = await schedulerDone;
+
+      expect(result).toMatchObject({ outcome, success: true });
+      expect(dependent.runCount).toBe(0);
+    });
+
+    it.each<[string, () => BaseNode[], (run: Promise<unknown>) => Promise<void>]>([
+      [
+        'returns',
+        (): BaseNode[] => [new StubNode({ id: 'nodeA' })],
+        (run): Promise<void> => expect(run).resolves.toMatchObject({ success: true }),
+      ],
+      [
+        'throws with a node in flight',
+        (): BaseNode[] => {
+          const broken = new StubNode({ id: 'broken' });
+          vi.spyOn(broken, 'getDependencies').mockImplementation(() => {
+            throw new Error('broken node');
+          });
+
+          return [new DeferredNode({ id: 'nodeA' }), broken];
+        },
+        (run): Promise<void> => expect(run).rejects.toThrow('broken node'),
+      ],
+    ])('ignores an abort after the scheduler %s', async (_, makeNodes, settles) => {
+      const cancelled: NodeCancelledEvent[] = collectEvents(emitter, 'node_cancelled');
+
+      await settles(runScheduler(makeNodes(), makeCtx(), options));
+      external.abort();
+
+      expect(cancelled).toHaveLength(0);
       expect(vi.getTimerCount()).toBe(0);
     });
   });

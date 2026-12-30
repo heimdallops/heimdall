@@ -41,6 +41,7 @@ const runWithResolve = (
     instancePath: ['node'],
     emitter,
     signal: new AbortController().signal,
+    registerCleanup: () => undefined,
   });
 
   if (!capturedResolve) {
@@ -72,6 +73,7 @@ describe('ApprovalNode', () => {
         instancePath: ['node'],
         emitter,
         signal: new AbortController().signal,
+        registerCleanup: () => undefined,
       });
 
       expect(capturedNodeId).toBe('approval1');
@@ -96,6 +98,7 @@ describe('ApprovalNode', () => {
         instancePath: ['node'],
         emitter,
         signal: new AbortController().signal,
+        registerCleanup: () => undefined,
       });
 
       expect(capturedMessage).toBe('Hello World');
@@ -120,6 +123,7 @@ describe('ApprovalNode', () => {
         instancePath: ['node'],
         emitter,
         signal: new AbortController().signal,
+        registerCleanup: () => undefined,
       });
 
       expect(capturedEnableFeedback).toBe(true);
@@ -141,6 +145,7 @@ describe('ApprovalNode', () => {
         instancePath: ['node'],
         emitter,
         signal: new AbortController().signal,
+        registerCleanup: () => undefined,
       });
 
       expect(capturedEnableFeedback).toBe(false);
@@ -313,6 +318,7 @@ describe('ApprovalNode', () => {
         instancePath: ['node'],
         emitter,
         signal: AbortSignal.abort(),
+        registerCleanup: () => undefined,
       });
 
       expect(result.status).toBe('failed');
@@ -338,6 +344,7 @@ describe('ApprovalNode', () => {
         instancePath: ['node'],
         emitter,
         signal: controller.signal,
+        registerCleanup: () => undefined,
       });
 
       expect(requestedEvents).toHaveLength(1);
@@ -370,6 +377,7 @@ describe('ApprovalNode', () => {
         instancePath: ['node'],
         emitter,
         signal: new AbortController().signal,
+        registerCleanup: () => undefined,
       });
 
       if (!capturedResolve) {
@@ -407,6 +415,7 @@ describe('ApprovalNode', () => {
           instancePath: ['node'],
           emitter,
           signal: new AbortController().signal,
+          registerCleanup: () => undefined,
         })
       ).rejects.toMatchObject({
         name: 'NodeError',

@@ -92,6 +92,7 @@ const runSwitch = (
     ctx: makeCtx(),
     emitter: createEngineEmitter(),
     signal: new AbortController().signal,
+    registerCleanup: () => undefined,
     runId: 'run-1',
     instancePath: ['sw'],
     ...options,

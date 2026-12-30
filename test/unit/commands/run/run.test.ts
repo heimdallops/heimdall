@@ -480,6 +480,19 @@ describe('run command — run()', () => {
       return stub;
     };
 
+    it.each<[string, unknown, string]>([
+      ['an Error', new Error('listener boom'), 'listener boom'],
+      ['a non-Error value', 'string boom', 'string boom'],
+    ])('warns when an event listener throws %s', async (_, error, message) => {
+      const ctx = makeCtx();
+      await run(ctx, makeInput());
+
+      const [onListenerError] = vi.mocked(createEngineEmitter).mock.calls[0]!;
+      onListenerError!(error);
+
+      expect(ctx.printer.warn).toHaveBeenCalledWith(`Event listener failed: ${message}`);
+    });
+
     it('calls printer.info when node_started fires', async () => {
       const workflowStub = makeWorkflowWithEvents([
         (): void => {

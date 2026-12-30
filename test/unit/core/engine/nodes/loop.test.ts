@@ -40,6 +40,7 @@ const runLoop = (node: LoopNode, ctx: ExecutionContext = makeCtx()): Promise<Nod
     instancePath: ['node'],
     emitter: createEngineEmitter(),
     signal: new AbortController().signal,
+    registerCleanup: () => undefined,
   });
 
 // ScopeEntry is a union over the scoped node types; `index` is what distinguishes a loop's.
@@ -240,6 +241,7 @@ describe('LoopNode', () => {
         instancePath: ['node'],
         emitter: createEngineEmitter(),
         signal: new AbortController().signal,
+        registerCleanup: () => undefined,
       });
 
       expect(result.status).toBe('completed');
@@ -300,6 +302,7 @@ describe('LoopNode', () => {
         instancePath: ['node'],
         emitter: createEngineEmitter(),
         signal: new AbortController().signal,
+        registerCleanup: () => undefined,
       });
 
       expect(result.status).toBe('completed');
@@ -322,6 +325,7 @@ describe('LoopNode', () => {
         instancePath: ['node'],
         emitter: createEngineEmitter(),
         signal: new AbortController().signal,
+        registerCleanup: () => undefined,
       });
 
       expect(result.status).toBe('completed');
@@ -352,6 +356,7 @@ describe('LoopNode', () => {
         instancePath: ['node'],
         emitter,
         signal: new AbortController().signal,
+        registerCleanup: () => undefined,
       });
 
       // The BreakNode is a control-flow signal — it does NOT emit node_completed.
@@ -384,6 +389,7 @@ describe('LoopNode', () => {
         instancePath: ['node'],
         emitter: createEngineEmitter(),
         signal: new AbortController().signal,
+        registerCleanup: () => undefined,
       });
 
       expect(result.status).toBe('completed');
@@ -447,6 +453,7 @@ describe('LoopNode', () => {
         instancePath: ['wt', 'loop1'],
         emitter: createEngineEmitter(),
         signal: new AbortController().signal,
+        registerCleanup: () => undefined,
       });
 
       expect(body.captured.map((c) => c.instancePath)).toEqual([
@@ -467,6 +474,7 @@ describe('LoopNode', () => {
         instancePath: ['outer'],
         emitter: createEngineEmitter(),
         signal: new AbortController().signal,
+        registerCleanup: () => undefined,
       });
 
       expect(body.captured.map((c) => c.instancePath)).toEqual([
@@ -487,6 +495,7 @@ describe('LoopNode', () => {
         instancePath: ['loop1'],
         emitter: createEngineEmitter(),
         signal: new AbortController().signal,
+        registerCleanup: () => undefined,
       });
 
       expect(body.captured[0]!.runId).toBe('run-xyz');
@@ -703,6 +712,7 @@ describe('LoopNode', () => {
           instancePath: ['node'],
           emitter: createEngineEmitter(),
           signal: new AbortController().signal,
+          registerCleanup: () => undefined,
         })
       ).rejects.toMatchObject({ code: 'ENGINE_CEL_ERROR' });
     });
@@ -727,6 +737,7 @@ describe('LoopNode', () => {
         instancePath: ['node'],
         emitter: createEngineEmitter(),
         signal: new AbortController().signal,
+        registerCleanup: () => undefined,
       });
 
       expect(result.status).toBe('completed');
@@ -1014,6 +1025,7 @@ describe('LoopNode', () => {
         instancePath: ['node'],
         emitter: createEngineEmitter(),
         signal: new AbortController().signal,
+        registerCleanup: () => undefined,
       });
 
       expect(result.status).toBe('completed');
@@ -1042,6 +1054,7 @@ describe('LoopNode', () => {
         instancePath: ['node'],
         emitter: createEngineEmitter(),
         signal: new AbortController().signal,
+        registerCleanup: () => undefined,
       });
 
       expect(result.status).toBe('completed');
@@ -1069,6 +1082,7 @@ describe('LoopNode', () => {
           instancePath: ['node'],
           emitter: createEngineEmitter(),
           signal: new AbortController().signal,
+          registerCleanup: () => undefined,
         })
       ).rejects.toMatchObject({ code: 'ENGINE_CEL_ERROR' });
     });
@@ -1100,6 +1114,7 @@ describe('LoopNode', () => {
           instancePath: ['node'],
           emitter: createEngineEmitter(),
           signal: new AbortController().signal,
+          registerCleanup: () => undefined,
         })
       ).rejects.toMatchObject({ code: 'ENGINE_CEL_ERROR' });
 
@@ -1118,6 +1133,7 @@ describe('LoopNode', () => {
         instancePath: ['node'],
         emitter: createEngineEmitter(),
         signal: new AbortController().signal,
+        registerCleanup: () => undefined,
       });
 
       expect(result.status).toBe('completed');
@@ -1150,6 +1166,7 @@ describe('LoopNode', () => {
         instancePath: ['node'],
         emitter: createEngineEmitter(),
         signal: new AbortController().signal,
+        registerCleanup: () => undefined,
       });
 
       expect(result.status).toBe('completed');
@@ -1210,6 +1227,7 @@ describe('LoopNode', () => {
         instancePath: ['node'],
         emitter: createEngineEmitter(),
         signal: new AbortController().signal,
+        registerCleanup: () => undefined,
       });
       const resultAt1 = await retryLoop.run({
         ctx: ctxAtCiIndex(1n),
@@ -1217,6 +1235,7 @@ describe('LoopNode', () => {
         instancePath: ['node'],
         emitter: createEngineEmitter(),
         signal: new AbortController().signal,
+        registerCleanup: () => undefined,
       });
 
       expect(resultAt0.status).toBe('completed');
@@ -1579,6 +1598,7 @@ describe('LoopNode', () => {
         instancePath: ['node'],
         emitter: createEngineEmitter(),
         signal: AbortSignal.abort(),
+        registerCleanup: () => undefined,
       });
 
       expect(result.status).toBe('failed');
@@ -1636,6 +1656,7 @@ describe('LoopNode', () => {
         instancePath: ['node'],
         emitter: createEngineEmitter(),
         signal: controller.signal,
+        registerCleanup: () => undefined,
       });
 
       // Wait until the body node is in-flight, THEN abort.

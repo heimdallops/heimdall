@@ -29,6 +29,23 @@ export interface NodeFailedEvent {
   error: unknown;
 }
 
+export interface NodeCleanupStartedEvent {
+  nodeId: string;
+  nodeName: string;
+}
+
+/** Not emitted if any of the attempt's cleanups failed. */
+export interface NodeCleanupCompletedEvent {
+  nodeId: string;
+  nodeName: string;
+}
+
+export interface NodeCleanupFailedEvent {
+  nodeId: string;
+  nodeName: string;
+  error: unknown;
+}
+
 export interface WorkflowExitedEvent {
   reason?: string | undefined;
   failure: boolean;
@@ -94,6 +111,9 @@ export interface EngineEventMap {
   node_skipped: [NodeSkippedEvent];
   node_cancelled: [NodeCancelledEvent];
   node_failed: [NodeFailedEvent];
+  node_cleanup_started: [NodeCleanupStartedEvent];
+  node_cleanup_completed: [NodeCleanupCompletedEvent];
+  node_cleanup_failed: [NodeCleanupFailedEvent];
   workflow_exited: [WorkflowExitedEvent];
   workflow_completed: [WorkflowCompletedEvent];
   approval_requested: [ApprovalRequestedEvent];
@@ -135,4 +155,37 @@ export interface EngineEmitter extends EventEmitter {
   emit<K extends keyof EngineEventMap>(event: K, ...args: EngineEventMap[K]): boolean;
 }
 
-export const createEngineEmitter = (): EngineEmitter => new EventEmitter() as EngineEmitter;
+class IsolatedEventEmitter extends EventEmitter {
+  private readonly onListenerError: ((error: unknown) => void) | undefined;
+
+  public constructor(onListenerError?: (error: unknown) => void) {
+    super();
+    this.onListenerError = onListenerError;
+  }
+
+  public override emit(event: string | symbol, ...args: unknown[]): boolean {
+    const listeners = this.rawListeners(event);
+
+    for (const listener of listeners) {
+      try {
+        listener.apply(this, args);
+      } catch (error) {
+        this.reportListenerError(error);
+      }
+    }
+
+    return listeners.length > 0;
+  }
+
+  private reportListenerError(error: unknown): void {
+    try {
+      this.onListenerError?.(error);
+    } catch {
+      // Events are fire-and-forget.
+    }
+  }
+}
+
+/** Errors thrown by listeners go to `onListenerError`, if given, and the event's remaining listeners still run. */
+export const createEngineEmitter = (onListenerError?: (error: unknown) => void): EngineEmitter =>
+  new IsolatedEventEmitter(onListenerError);
