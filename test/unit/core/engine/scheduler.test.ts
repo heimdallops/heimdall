@@ -147,6 +147,34 @@ class SequencedCleanupNode extends SequencedNode {
   }
 }
 
+/** A node that schedules a body inside its run, as loop, switch and worktree do. */
+class CompositeNode extends BaseNode {
+  private readonly body: BaseNode[];
+  private readonly cleanup: NodeCleanup | undefined;
+
+  constructor(data: BaseNodeData, body: BaseNode[], cleanup?: NodeCleanup) {
+    super(data);
+    this.body = body;
+    this.cleanup = cleanup;
+  }
+
+  public override async run(options: NodeRunOptions): Promise<NodeRunResult> {
+    if (this.cleanup) {
+      options.registerCleanup(this.cleanup);
+    }
+
+    await runScheduler(this.body, options.ctx, {
+      emitter: options.emitter,
+      signal: options.signal,
+      runId: options.runId,
+      scopePath: options.instancePath,
+      registerScheduler: options.registerScheduler,
+    });
+
+    return { status: 'completed', result: {} };
+  }
+}
+
 const stopOnAbort = (
   node: DeferredNode,
   stop: () => void = () => {
@@ -170,6 +198,7 @@ const makeOptions = (overrides: Partial<SchedulerOptions> = {}): SchedulerOption
   emitter: createEngineEmitter(),
   runId: 'run-1',
   scopePath: [],
+  registerScheduler: undefined,
   ...overrides,
 });
 
@@ -3445,6 +3474,222 @@ describe('runScheduler', () => {
       await runScheduler([new StubNode({ id: 'plain' })], makeCtx(), options);
 
       expect(log).toEqual(['started:plain', 'completed:plain']);
+    });
+    describe('across nested schedulers', () => {
+      const heldCleanup = (): { cleanup: Mock<NodeCleanup>; release: () => void } => {
+        const held = Promise.withResolvers<void>();
+
+        return { cleanup: makeCleanup(() => held.promise), release: held.resolve };
+      };
+
+      const cleanupOrder = (log: string[]): string[] =>
+        log.filter((entry) => entry.startsWith('cleanup_') || entry === 'returned');
+
+      const exit = (node: DeferredNode): void => {
+        node.resolve({ status: 'exited', failure: false });
+      };
+
+      interface Trigger {
+        data: BaseNodeData;
+        // How long until the composite node's run is aborted.
+        abortAfterMs: number;
+        siblings: (sibling: DeferredNode) => BaseNode[];
+        abort: (sibling: DeferredNode, external: AbortController) => void;
+        success: boolean;
+      }
+
+      const triggers: [string, Trigger][] = [
+        [
+          'a sibling exit',
+          {
+            data: { id: 'composite' },
+            abortAfterMs: 0,
+            siblings: (sibling): BaseNode[] => [sibling],
+            abort: exit,
+            success: true,
+          },
+        ],
+        [
+          'an external abort',
+          {
+            data: { id: 'composite' },
+            abortAfterMs: 0,
+            siblings: (): BaseNode[] => [],
+            abort: (_, external): void => {
+              external.abort();
+            },
+            success: false,
+          },
+        ],
+        [
+          'the composite node timing out',
+          {
+            data: { id: 'composite', timeout: 1000 },
+            abortAfterMs: 1000,
+            siblings: (): BaseNode[] => [],
+            abort: (): void => undefined,
+            success: false,
+          },
+        ],
+      ];
+
+      it.each(triggers)(
+        'waits for a running body cleanup past the grace period, then cleans up the composite, after %s',
+        async (_, { data, abortAfterMs, siblings, abort, success }) => {
+          const external = new AbortController();
+          const body = heldCleanup();
+          const own = makeCleanup();
+          const leaf = new CleanupNode({ id: 'body' }, body.cleanup);
+          const composite = new CompositeNode(data, [leaf], own);
+          const sibling = new DeferredNode({ id: 'sibling' });
+          const log = collectLog();
+
+          const schedulerDone = runScheduler([composite, ...siblings(sibling)], makeCtx(), {
+            ...options,
+            signal: external.signal,
+          });
+          void schedulerDone.then(() => log.push('returned'));
+          leaf.resolve({ status: 'completed', result: {} });
+          await vi.advanceTimersByTimeAsync(0);
+          expect(body.cleanup).toHaveBeenCalledTimes(1);
+          abort(sibling, external);
+          await vi.advanceTimersByTimeAsync(abortAfterMs + GRACE_MS + 60_000);
+
+          expect(own).not.toHaveBeenCalled();
+          expect(log).not.toContain('returned');
+
+          body.release();
+          await expect(schedulerDone).resolves.toMatchObject({ success });
+
+          expect(log.filter((entry) => /^(cleanup_|completed:body|returned)/.test(entry))).toEqual([
+            'cleanup_started:body',
+            'cleanup_completed:body',
+            'completed:body',
+            'cleanup_started:composite',
+            'cleanup_completed:composite',
+            'returned',
+          ]);
+        }
+      );
+
+      it.each(triggers)(
+        'runs cleanups from the innermost outwards through two levels of runs that ignore the abort, after %s',
+        async (_, { data, abortAfterMs, siblings, abort, success }) => {
+          const external = new AbortController();
+          const leaf = heldCleanup();
+          const middle = heldCleanup();
+          const outer = makeCleanup();
+          const inner = new CompositeNode(
+            { id: 'middle' },
+            [new CleanupNode({ id: 'leaf' }, leaf.cleanup)],
+            middle.cleanup
+          );
+          const node = new CompositeNode(data, [inner], outer);
+          const sibling = new DeferredNode({ id: 'sibling' });
+          const log = collectLog();
+
+          const schedulerDone = runScheduler([node, ...siblings(sibling)], makeCtx(), {
+            ...options,
+            signal: external.signal,
+          });
+          void schedulerDone.then(() => log.push('returned'));
+          abort(sibling, external);
+          await vi.advanceTimersByTimeAsync(abortAfterMs + GRACE_MS);
+          expect(leaf.cleanup).toHaveBeenCalledTimes(1);
+          expect(middle.cleanup).not.toHaveBeenCalled();
+
+          leaf.release();
+          await vi.advanceTimersByTimeAsync(0);
+          expect(middle.cleanup).toHaveBeenCalledTimes(1);
+          expect(outer).not.toHaveBeenCalled();
+          expect(log).not.toContain('returned');
+
+          middle.release();
+          await expect(schedulerDone).resolves.toMatchObject({ success });
+
+          expect(cleanupOrder(log)).toEqual([
+            'cleanup_started:leaf',
+            'cleanup_completed:leaf',
+            'cleanup_started:middle',
+            'cleanup_completed:middle',
+            'cleanup_started:composite',
+            'cleanup_completed:composite',
+            'returned',
+          ]);
+        }
+      );
+
+      it('waits for a body cleanup of a composite node that registered none', async () => {
+        const body = heldCleanup();
+        const leaf = new CleanupNode({ id: 'body' }, body.cleanup);
+        const composite = new CompositeNode({ id: 'composite' }, [leaf]);
+        const sibling = new DeferredNode({ id: 'sibling' });
+
+        const schedulerDone = runScheduler([composite, sibling], makeCtx(), options);
+        const hasReturned = trackSettled(schedulerDone);
+        leaf.resolve({ status: 'completed', result: {} });
+        await vi.advanceTimersByTimeAsync(0);
+        exit(sibling);
+        await vi.advanceTimersByTimeAsync(GRACE_MS + 60_000);
+
+        expect(hasReturned()).toBe(false);
+        body.release();
+        await expect(schedulerDone).resolves.toMatchObject({ success: true });
+      });
+
+      it('fails the composite node, without hanging, when its body scheduler throws', async () => {
+        const stuck = new StubNode({ id: 'stuck', depends_on: ['missing'] });
+        const composite = new CompositeNode({ id: 'composite' }, [stuck]);
+
+        const schedulerDone = runScheduler([composite], makeCtx(), options);
+        const hasReturned = trackSettled(schedulerDone);
+        await vi.advanceTimersByTimeAsync(0);
+
+        expect(hasReturned()).toBe(true);
+        const result = await schedulerDone;
+        expect(result.failure?.nodeId).toBe('composite');
+        expect(result.failure?.cause).toMatchObject({
+          message: expect.stringContaining('deadlocked') as string,
+        });
+      });
+
+      it('waits for a scheduler registered while the attempt is already waiting for another', async () => {
+        const early = Promise.withResolvers<void>();
+        const late = Promise.withResolvers<void>();
+        let register!: NodeRunOptions['registerScheduler'];
+        let registerCleanup!: NodeRunOptions['registerCleanup'];
+        const own = makeCleanup();
+        const node = new (class extends BaseNode {
+          public override run(runOptions: NodeRunOptions): Promise<NodeRunResult> {
+            register = runOptions.registerScheduler;
+            ({ registerCleanup } = runOptions);
+            registerCleanup(own);
+            register(early.promise);
+
+            return new Promise(() => undefined);
+          }
+        })({ id: 'worker' });
+        const sibling = new DeferredNode({ id: 'sibling' });
+
+        const schedulerDone = runScheduler([node, sibling], makeCtx(), options);
+        const hasReturned = trackSettled(schedulerDone);
+        exit(sibling);
+        await vi.advanceTimersByTimeAsync(GRACE_MS);
+
+        expect(() => {
+          registerCleanup(makeCleanup());
+        }).toThrow(lateRegistration);
+        register(late.promise);
+        early.resolve();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(own).not.toHaveBeenCalled();
+        expect(hasReturned()).toBe(false);
+
+        late.resolve();
+        await schedulerDone;
+
+        expect(own).toHaveBeenCalledTimes(1);
+      });
     });
   });
 

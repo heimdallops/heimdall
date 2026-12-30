@@ -2,7 +2,7 @@ import '../../../../../src/core/engine/nodes/bash.ts';
 
 import { tmpdir } from 'node:os';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { ZodError } from 'zod';
 
 import { validateNodeIds } from '../../../../../src/core/engine/dag-utils.ts';
@@ -41,6 +41,7 @@ const runLoop = (node: LoopNode, ctx: ExecutionContext = makeCtx()): Promise<Nod
     emitter: createEngineEmitter(),
     signal: new AbortController().signal,
     registerCleanup: () => undefined,
+    registerScheduler: () => undefined,
   });
 
 // ScopeEntry is a union over the scoped node types; `index` is what distinguishes a loop's.
@@ -242,6 +243,7 @@ describe('LoopNode', () => {
         emitter: createEngineEmitter(),
         signal: new AbortController().signal,
         registerCleanup: () => undefined,
+        registerScheduler: () => undefined,
       });
 
       expect(result.status).toBe('completed');
@@ -303,6 +305,7 @@ describe('LoopNode', () => {
         emitter: createEngineEmitter(),
         signal: new AbortController().signal,
         registerCleanup: () => undefined,
+        registerScheduler: () => undefined,
       });
 
       expect(result.status).toBe('completed');
@@ -326,6 +329,7 @@ describe('LoopNode', () => {
         emitter: createEngineEmitter(),
         signal: new AbortController().signal,
         registerCleanup: () => undefined,
+        registerScheduler: () => undefined,
       });
 
       expect(result.status).toBe('completed');
@@ -357,6 +361,7 @@ describe('LoopNode', () => {
         emitter,
         signal: new AbortController().signal,
         registerCleanup: () => undefined,
+        registerScheduler: () => undefined,
       });
 
       // The BreakNode is a control-flow signal — it does NOT emit node_completed.
@@ -390,6 +395,7 @@ describe('LoopNode', () => {
         emitter: createEngineEmitter(),
         signal: new AbortController().signal,
         registerCleanup: () => undefined,
+        registerScheduler: () => undefined,
       });
 
       expect(result.status).toBe('completed');
@@ -454,6 +460,7 @@ describe('LoopNode', () => {
         emitter: createEngineEmitter(),
         signal: new AbortController().signal,
         registerCleanup: () => undefined,
+        registerScheduler: () => undefined,
       });
 
       expect(body.captured.map((c) => c.instancePath)).toEqual([
@@ -475,6 +482,7 @@ describe('LoopNode', () => {
         emitter: createEngineEmitter(),
         signal: new AbortController().signal,
         registerCleanup: () => undefined,
+        registerScheduler: () => undefined,
       });
 
       expect(body.captured.map((c) => c.instancePath)).toEqual([
@@ -496,6 +504,7 @@ describe('LoopNode', () => {
         emitter: createEngineEmitter(),
         signal: new AbortController().signal,
         registerCleanup: () => undefined,
+        registerScheduler: () => undefined,
       });
 
       expect(body.captured[0]!.runId).toBe('run-xyz');
@@ -713,6 +722,7 @@ describe('LoopNode', () => {
           emitter: createEngineEmitter(),
           signal: new AbortController().signal,
           registerCleanup: () => undefined,
+          registerScheduler: () => undefined,
         })
       ).rejects.toMatchObject({ code: 'ENGINE_CEL_ERROR' });
     });
@@ -738,6 +748,7 @@ describe('LoopNode', () => {
         emitter: createEngineEmitter(),
         signal: new AbortController().signal,
         registerCleanup: () => undefined,
+        registerScheduler: () => undefined,
       });
 
       expect(result.status).toBe('completed');
@@ -1026,6 +1037,7 @@ describe('LoopNode', () => {
         emitter: createEngineEmitter(),
         signal: new AbortController().signal,
         registerCleanup: () => undefined,
+        registerScheduler: () => undefined,
       });
 
       expect(result.status).toBe('completed');
@@ -1055,6 +1067,7 @@ describe('LoopNode', () => {
         emitter: createEngineEmitter(),
         signal: new AbortController().signal,
         registerCleanup: () => undefined,
+        registerScheduler: () => undefined,
       });
 
       expect(result.status).toBe('completed');
@@ -1083,6 +1096,7 @@ describe('LoopNode', () => {
           emitter: createEngineEmitter(),
           signal: new AbortController().signal,
           registerCleanup: () => undefined,
+          registerScheduler: () => undefined,
         })
       ).rejects.toMatchObject({ code: 'ENGINE_CEL_ERROR' });
     });
@@ -1115,6 +1129,7 @@ describe('LoopNode', () => {
           emitter: createEngineEmitter(),
           signal: new AbortController().signal,
           registerCleanup: () => undefined,
+          registerScheduler: () => undefined,
         })
       ).rejects.toMatchObject({ code: 'ENGINE_CEL_ERROR' });
 
@@ -1134,6 +1149,7 @@ describe('LoopNode', () => {
         emitter: createEngineEmitter(),
         signal: new AbortController().signal,
         registerCleanup: () => undefined,
+        registerScheduler: () => undefined,
       });
 
       expect(result.status).toBe('completed');
@@ -1167,6 +1183,7 @@ describe('LoopNode', () => {
         emitter: createEngineEmitter(),
         signal: new AbortController().signal,
         registerCleanup: () => undefined,
+        registerScheduler: () => undefined,
       });
 
       expect(result.status).toBe('completed');
@@ -1228,6 +1245,7 @@ describe('LoopNode', () => {
         emitter: createEngineEmitter(),
         signal: new AbortController().signal,
         registerCleanup: () => undefined,
+        registerScheduler: () => undefined,
       });
       const resultAt1 = await retryLoop.run({
         ctx: ctxAtCiIndex(1n),
@@ -1236,6 +1254,7 @@ describe('LoopNode', () => {
         emitter: createEngineEmitter(),
         signal: new AbortController().signal,
         registerCleanup: () => undefined,
+        registerScheduler: () => undefined,
       });
 
       expect(resultAt0.status).toBe('completed');
@@ -1580,6 +1599,7 @@ describe('LoopNode', () => {
         emitter,
         runId: 'run-1',
         scopePath: [],
+        registerScheduler: undefined,
       });
 
       expect(result.outcome).toBe('exited');
@@ -1599,6 +1619,7 @@ describe('LoopNode', () => {
         emitter: createEngineEmitter(),
         signal: AbortSignal.abort(),
         registerCleanup: () => undefined,
+        registerScheduler: () => undefined,
       });
 
       expect(result.status).toBe('failed');
@@ -1657,6 +1678,7 @@ describe('LoopNode', () => {
         emitter: createEngineEmitter(),
         signal: controller.signal,
         registerCleanup: () => undefined,
+        registerScheduler: () => undefined,
       });
 
       // Wait until the body node is in-flight, THEN abort.
@@ -1673,6 +1695,47 @@ describe('LoopNode', () => {
       expect((result as { status: 'failed'; error: unknown }).error).toMatchObject({
         code: 'ENGINE_NODE_CANCELLED',
       });
+    });
+  });
+
+  describe('nested scheduler registration', () => {
+    it('registers one body scheduler per iteration with the enclosing attempt', async () => {
+      const held = Promise.withResolvers<NodeRunResult>();
+      const step = new (class extends BaseNode {
+        public runCount = 0;
+
+        public override run(): Promise<NodeRunResult> {
+          this.runCount += 1;
+
+          return this.runCount === 1
+            ? held.promise
+            : Promise.resolve({ status: 'completed', result: {} });
+        }
+      })({ id: 'step' });
+      const registered: Promise<void>[] = [];
+
+      const done = makeLoopNode({ max_iterations: 2 }, [step]).run({
+        ctx: makeCtx(),
+        runId: 'run-1',
+        instancePath: ['node'],
+        emitter: createEngineEmitter(),
+        signal: new AbortController().signal,
+        registerCleanup: () => undefined,
+        registerScheduler: (returned) => {
+          registered.push(returned);
+        },
+      });
+
+      await vi.waitFor(() => {
+        expect(step.runCount).toBe(1);
+      });
+      await expect(Promise.race([registered[0], Promise.resolve('pending')])).resolves.toBe(
+        'pending'
+      );
+
+      held.resolve({ status: 'completed', result: {} });
+      await done;
+      expect(registered).toHaveLength(2);
     });
   });
 

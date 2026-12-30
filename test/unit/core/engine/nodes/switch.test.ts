@@ -1,7 +1,7 @@
 import '../../../../../src/core/engine/nodes/bash.ts';
 import '../../../../../src/core/engine/nodes/break.ts';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { validateNodeIds } from '../../../../../src/core/engine/dag-utils.ts';
 import type {
@@ -93,6 +93,7 @@ const runSwitch = (
     emitter: createEngineEmitter(),
     signal: new AbortController().signal,
     registerCleanup: () => undefined,
+    registerScheduler: () => undefined,
     runId: 'run-1',
     instancePath: ['sw'],
     ...options,
@@ -453,6 +454,30 @@ describe('SwitchNode', () => {
       expect([...(entry?.needs ?? [])]).toEqual([['prep', { output: 'p' }]]);
     });
 
+    it('registers its body scheduler with the enclosing attempt while the body runs', async () => {
+      const held = Promise.withResolvers<NodeRunResult>();
+      const body = new StubNode({ id: 'x' }, () => held.promise);
+      const node = makeSwitch([{ id: 'a', condition: 'true', bodyNodes: [body] }]);
+      const registered: Promise<void>[] = [];
+
+      const done = runSwitch(node, {
+        registerScheduler: (returned) => {
+          registered.push(returned);
+        },
+      });
+
+      await vi.waitFor(() => {
+        expect(body.runs).toHaveLength(1);
+      });
+      expect(registered).toHaveLength(1);
+      await expect(Promise.race([registered[0]!, Promise.resolve('pending')])).resolves.toBe(
+        'pending'
+      );
+
+      held.resolve({ status: 'completed', result: {} });
+      await done;
+    });
+
     it('passes enclosing scope entries through unchanged', async () => {
       const body = new StubNode({ id: 'x' });
       const node = makeSwitch([{ id: 'a', condition: 'true', bodyNodes: [body] }]);
@@ -750,6 +775,7 @@ describe('SwitchNode', () => {
         emitter,
         runId: 'run-1',
         scopePath: [],
+        registerScheduler: undefined,
       });
 
       expect(result.outcome).toBe('exited');

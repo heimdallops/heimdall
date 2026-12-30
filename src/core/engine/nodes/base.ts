@@ -135,6 +135,8 @@ export interface NodeRunOptions {
   instancePath: readonly string[];
   /** Runs `cleanup` after this attempt's run stops or is abandoned, last registered first. Calling this after the run has returned or cleanup has begun throws. */
   registerCleanup: (cleanup: NodeCleanup) => void;
+  /** Pass to a scheduler started inside `run()` with this attempt's signal, so the attempt's cleanup waits for it to return. */
+  registerScheduler: (returned: Promise<void>) => void;
 }
 
 export interface BaseNodeData {

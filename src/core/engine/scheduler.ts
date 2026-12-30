@@ -34,6 +34,8 @@ export interface SchedulerOptions {
   runId: string;
   // Instance path segments of the scoped nodes enclosing this node list; empty at the top level.
   scopePath: readonly string[];
+  // The enclosing attempt's `registerScheduler`; undefined at the top level.
+  registerScheduler: NodeRunOptions['registerScheduler'] | undefined;
 }
 
 export interface SchedulerResult {
@@ -105,7 +107,7 @@ interface AttemptOutcome {
   retryable: boolean;
   // Resolves true once the run has stopped, or false if it was abandoned while still working.
   stopped: Promise<boolean>;
-  // Runs the attempt's cleanups once; only the call that runs them resolves to a failure when one throws.
+  // Waits for schedulers the run started, then runs the attempt's cleanups once; only the call that runs them resolves to a failure when one throws.
   cleanUp: () => Promise<CleanupOutcome>;
 }
 
@@ -116,7 +118,9 @@ interface AttemptContext {
   drainOverSignal: AbortSignal;
   // Fires when the cancellation grace period expires.
   abandonSignal: AbortSignal;
-  buildOptions: (signal: AbortSignal) => Omit<NodeRunOptions, 'registerCleanup'>;
+  buildOptions: (
+    signal: AbortSignal
+  ) => Omit<NodeRunOptions, 'registerCleanup' | 'registerScheduler'>;
   markCleaningUp: () => void;
   settle: (result: NodeRunResult) => void;
 }
@@ -199,8 +203,20 @@ const runAttempt = async (node: BaseNode, context: AttemptContext): Promise<Atte
     });
   };
 
+  const nestedSchedulers = new Set<Promise<void>>();
+
+  const registerScheduler: NodeRunOptions['registerScheduler'] = (returned) => {
+    nestedSchedulers.add(returned);
+    void returned.then(() => nestedSchedulers.delete(returned));
+  };
+
   const cleanUp = async (): Promise<CleanupOutcome> => {
     registrationClosed = true;
+
+    // An abandoned run may still be executing, so it can register another scheduler during the wait.
+    for (const returned of nestedSchedulers) {
+      await returned;
+    }
 
     if (!cleanups || cleanups.disposed) {
       return { failure: undefined, extension };
@@ -222,7 +238,11 @@ const runAttempt = async (node: BaseNode, context: AttemptContext): Promise<Atte
   // Compose the per-attempt timeout signal with the scheduler's cancellation signal so BOTH abort the run.
   const attemptController = new AbortController();
   const attemptSignal = AbortSignal.any([schedulerSignal, attemptController.signal]);
-  const runPromise = startRun(node, { ...buildOptions(attemptSignal), registerCleanup });
+  const runPromise = startRun(node, {
+    ...buildOptions(attemptSignal),
+    registerCleanup,
+    registerScheduler,
+  });
   void runPromise.then(() => {
     registrationClosed = true;
   });
@@ -353,10 +373,13 @@ export const runScheduler = async (
 
   // Fires on every exit, including throws: ends pending grace waits and retry backoffs, and abandons runs still stopping, so no retry starts.
   const drainOver = new AbortController();
+  const returned = Promise.withResolvers<void>();
+  options.registerScheduler?.(returned.promise);
   using cleanup = new DisposableStack();
   cleanup.defer(() => {
     drainOver.abort();
     clearTimeout(graceTimer);
+    returned.resolve();
   });
 
   // Node runs abort when EITHER the scheduler's internal control-flow signal (exit/break) or the
