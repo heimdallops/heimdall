@@ -24,6 +24,8 @@ export const EXIT_CODE = {
   WORKFLOW_CONFIG: 5,
   WORKFLOW_FAILED: 6,
   UNKNOWN: 1,
+  SIGINT: 130,
+  SIGTERM: 143,
 } as const;
 
 export const ERROR_CODE = {

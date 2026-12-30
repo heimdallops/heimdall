@@ -1,9 +1,12 @@
+import { once } from 'node:events';
+import { existsSync, readFileSync } from 'node:fs';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 
 import { execa } from 'execa';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // ---------------------------------------------------------------------------
 // Fixtures
@@ -407,6 +410,226 @@ nodes:
       const result = await execa('node', [cliPath, 'run'], { reject: false });
 
       expect(result.exitCode).not.toBe(0);
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // SIGINT / SIGTERM
+  // -------------------------------------------------------------------------
+
+  describe('signals during a running bash node', { timeout: 20_000 }, () => {
+    interface StartedRun {
+      readonly send: (signal: NodeJS.Signals) => void;
+      readonly closeReader: (stream: 'stdout' | 'stderr') => void;
+      readonly exited: Promise<unknown[]>;
+      readonly result: Promise<{
+        readonly exitCode: number | undefined;
+        readonly signal: string | undefined;
+        readonly stderr: string;
+      }>;
+      readonly readyPath: string;
+      readonly waitForStderr: (text: string) => Promise<void>;
+    }
+
+    let kill: (() => void) | undefined;
+
+    afterEach(() => {
+      kill?.();
+    });
+
+    // The node creates readyPath once it is set up, so a signal cannot arrive too early.
+    const startRun = async (
+      script: (readyPath: string) => string,
+      { entryPath = cliPath, flags = [] as string[] } = {}
+    ): Promise<StartedRun> => {
+      const readyPath = join(tmpDir, 'ready');
+      const filePath = await writeWorkflow(
+        'workflow.yaml',
+        `
+name: signalled-workflow
+nodes:
+  - id: long_step
+    bash: |
+      ${script(readyPath)}
+`.trimStart()
+      );
+
+      const subprocess = execa('node', [entryPath, 'run', ...flags, filePath], {
+        cwd: tmpDir,
+        reject: false,
+      });
+      kill = (): void => {
+        subprocess.kill('SIGKILL');
+      };
+
+      let stderr = '';
+      subprocess.stderr.on('data', (chunk: Buffer) => {
+        stderr += chunk.toString();
+      });
+
+      await vi.waitFor(
+        () => {
+          expect(existsSync(readyPath)).toBe(true);
+        },
+        { timeout: 10_000 }
+      );
+
+      const waitForStderr = async (text: string): Promise<void> => {
+        await vi.waitFor(
+          () => {
+            expect(stderr).toContain(text);
+          },
+          { timeout: 10_000 }
+        );
+      };
+
+      return {
+        send: (signal): void => {
+          subprocess.kill(signal);
+        },
+        closeReader: (stream): void => {
+          subprocess[stream].destroy();
+        },
+        exited: once(subprocess, 'exit'),
+        result: subprocess.then((done) => ({
+          exitCode: done.exitCode,
+          signal: done.signal,
+          stderr: done.stderr,
+        })),
+        readyPath,
+        waitForStderr,
+      };
+    };
+
+    it.each(['SIGINT', 'SIGTERM'] as const)(
+      'reports the run as cancelled and exits 2 on the first %s',
+      async (first) => {
+        // macOS bash forks the last command; an orphaned sleep would hold the output pipes open.
+        const started = await startRun((ready) => `touch '${ready}'; exec sleep 30`);
+
+        started.send(first);
+        const result = await started.result;
+
+        expect(result.signal).toBeUndefined();
+        expect(result.exitCode).toBe(2);
+        expect(result.stderr).toContain('Press Ctrl-C again to force quit.');
+        expect(result.stderr).toContain('Operation cancelled by signal.');
+      }
+    );
+
+    // The node shares heimdall's output pipes, so it discards its own to survive a closed reader.
+    const slowCleanupScript =
+      (cleanedUpPath: string) =>
+      (ready: string): string =>
+        `exec >/dev/null 2>&1; trap "sleep 0.5; touch '${cleanedUpPath}'; exit" TERM; touch '${ready}'; while [ -e '${ready}' ]; do sleep 0.1; done`;
+
+    // Only --json writes to stdout when a run is cancelled.
+    it.each([
+      { stream: 'stderr', flags: [] },
+      { stream: 'stdout', flags: ['--json'] },
+    ] as const)(
+      'lets the node finish its cleanup and exits 2 when the $stream reader is gone',
+      async ({ stream, flags }) => {
+        const cleanedUpPath = join(tmpDir, 'cleaned-up');
+        const started = await startRun(slowCleanupScript(cleanedUpPath), { flags: [...flags] });
+
+        started.closeReader(stream);
+        started.send('SIGINT');
+        const [exitCode] = await started.exited;
+
+        expect(exitCode).toBe(2);
+        expect(existsSync(cleanedUpPath)).toBe(true);
+      }
+    );
+
+    // Ignores SIGTERM, so the run stays unsettled until execa sends SIGKILL 5 s after the abort.
+    const unstoppableScript = (ready: string): string =>
+      `trap '' TERM; touch '${ready}'; while [ -e '${ready}' ]; do sleep 0.1; done`;
+
+    it.each([
+      { second: 'SIGINT', exitCode: 130 },
+      { second: 'SIGTERM', exitCode: 143 },
+    ] as const)(
+      'force quits at once with exit $exitCode when the second signal is $second',
+      async ({ second, exitCode }) => {
+        const started = await startRun(unstoppableScript);
+
+        started.send('SIGINT');
+        await delay(20);
+        started.send(second);
+        await started.exited;
+        // The orphaned node holds the output pipes open until readyPath is removed.
+        await rm(started.readyPath);
+        const result = await started.result;
+
+        expect(result.exitCode).toBe(exitCode);
+        expect(result.stderr).toContain('Force quit: cleanup was skipped.');
+      }
+    );
+
+    describe('through the npm entry', () => {
+      const { bin } = JSON.parse(readFileSync(resolve(process.cwd(), 'package.json'), 'utf8')) as {
+        bin: { heimdall: string };
+      };
+      const npmEntryPath = resolve(process.cwd(), bin.heimdall);
+
+      it('ignores one repeat of the same signal', async () => {
+        const cleanedUpPath = join(tmpDir, 'cleaned-up');
+        const started = await startRun(slowCleanupScript(cleanedUpPath), {
+          entryPath: npmEntryPath,
+        });
+
+        started.send('SIGINT');
+        // Lets the first be delivered, so the repeat is not merged with it.
+        await delay(20);
+        started.send('SIGINT');
+        const result = await started.result;
+
+        expect(result.exitCode).toBe(2);
+        expect(result.stderr).not.toContain('Force quit');
+        expect(existsSync(cleanedUpPath)).toBe(true);
+      });
+
+      it('force quits on a second signal after the repeat window', async () => {
+        const started = await startRun(unstoppableScript, { entryPath: npmEntryPath });
+
+        started.send('SIGINT');
+        await started.waitForStderr('Press Ctrl-C again to force quit.');
+        await delay(150);
+        started.send('SIGINT');
+        const [exitCode] = await started.exited;
+
+        expect(exitCode).toBe(130);
+      });
+
+      it('force quits on a third signal inside the repeat window', async () => {
+        const started = await startRun(unstoppableScript, { entryPath: npmEntryPath });
+
+        started.send('SIGINT');
+        // Lets each be delivered, so the next is not merged with it.
+        await delay(20);
+        started.send('SIGINT');
+        await delay(20);
+        started.send('SIGINT');
+        const [exitCode] = await started.exited;
+
+        expect(exitCode).toBe(130);
+      });
+
+      it('force quits on a different second signal inside the repeat window', async () => {
+        const started = await startRun(unstoppableScript, { entryPath: npmEntryPath });
+
+        started.send('SIGINT');
+        await delay(20);
+        started.send('SIGTERM');
+        const [exitCode] = await started.exited;
+        // The orphaned node holds the output pipes open until readyPath is removed.
+        await rm(started.readyPath);
+        const result = await started.result;
+
+        expect(exitCode).toBe(143);
+        expect(result.stderr).toContain('Force quit: cleanup was skipped.');
+      });
     });
   });
 });
