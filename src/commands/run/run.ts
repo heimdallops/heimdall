@@ -185,7 +185,7 @@ export const run = async (
 
   const stdoutIsTty = (stdout as { isTTY?: boolean }).isTTY === true;
 
-  // First interactive-prompt failure, raised after the run returns.
+  // First failure to answer an approval, raised after the run returns.
   let approvalError: unknown;
 
   const abortController = new AbortController();
@@ -232,8 +232,13 @@ export const run = async (
       printEvent(printer, event);
     });
 
+    const failApproval = (err: unknown): void => {
+      approvalError ??= err;
+      abortController.abort();
+    };
+
     // Only for answering approvals; everything else is read from workflow.events.
-    const emitter = createEngineEmitter();
+    const emitter = createEngineEmitter(failApproval);
 
     emitter.on('approval_requested', ({ nodeName, message, enableFeedback, resolve }) => {
       if (runInput.approve) {
@@ -256,8 +261,7 @@ export const run = async (
         try {
           resolve(await promptApproval(nodeName, message, enableFeedback, runSignal));
         } catch (err) {
-          approvalError ??= err;
-          abortController.abort();
+          failApproval(err);
         }
       })();
     });

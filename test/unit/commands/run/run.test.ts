@@ -880,6 +880,32 @@ describe('run command — run()', () => {
       expect(vi.mocked(confirm).mock.calls[0]![1]?.signal?.aborted).toBe(true);
     });
 
+    it('cancels the run and reports the error when the approval listener itself throws', async () => {
+      const { createEngineEmitter: createActualEmitter } = await vi.importActual<{
+        createEngineEmitter: typeof createEngineEmitter;
+      }>('../../../../src/core/engine/emitter.ts');
+      vi.mocked(createEngineEmitter).mockImplementation((onListenerError) => {
+        emitter = createActualEmitter(onListenerError);
+
+        return emitter;
+      });
+      const onResolve = vi.fn();
+      const workflowStub = makeApprovalWorkflowStub(false, onResolve);
+      workflowFromMock.mockResolvedValue(workflowStub as never);
+      const ctx = makeCtx();
+      ctx.printer.info.mockImplementation(() => {
+        throw new Error('printer broke');
+      });
+
+      const err = await run(ctx, makeInput({ approve: true })).catch((e: unknown) => e);
+
+      expect(err).toBeInstanceOf(CliError);
+      expect((err as CliError).message).toBe('Approval prompt failed: printer broke');
+      expect(onResolve).not.toHaveBeenCalled();
+      const runOptions = workflowStub.run.mock.calls[0]![0] as { signal?: AbortSignal };
+      expect(runOptions.signal?.aborted).toBe(true);
+    });
+
     it('fails the run when the approval prompt throws', async () => {
       vi.mocked(confirm).mockRejectedValue(new Error('tty closed'));
 
