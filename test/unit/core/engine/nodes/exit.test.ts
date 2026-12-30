@@ -48,6 +48,7 @@ describe('ExitNode', () => {
         emitter,
         signal: new AbortController().signal,
         registerCleanup: () => undefined,
+        registerScheduler: () => undefined,
       });
 
       expect(result.failure).toBe(false);
@@ -74,6 +75,7 @@ describe('ExitNode', () => {
         emitter,
         signal: new AbortController().signal,
         registerCleanup: () => undefined,
+        registerScheduler: () => undefined,
       });
 
       expect(result).toEqual({ status: 'exited', reason: 'done', failure: false });
@@ -90,6 +92,7 @@ describe('ExitNode', () => {
         emitter,
         signal: new AbortController().signal,
         registerCleanup: () => undefined,
+        registerScheduler: () => undefined,
       });
 
       expect(result).toEqual({ status: 'exited', reason: 'fatal', failure: true });
@@ -106,6 +109,7 @@ describe('ExitNode', () => {
         emitter,
         signal: new AbortController().signal,
         registerCleanup: () => undefined,
+        registerScheduler: () => undefined,
       });
 
       expect(result).toEqual({ status: 'exited', failure: false });

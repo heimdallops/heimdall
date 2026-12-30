@@ -50,6 +50,7 @@ describe('BreakNode', () => {
         emitter,
         signal: new AbortController().signal,
         registerCleanup: () => undefined,
+        registerScheduler: () => undefined,
       });
 
       expect(result).toEqual({ status: 'break' });

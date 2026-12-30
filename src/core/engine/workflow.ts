@@ -161,6 +161,7 @@ export class Workflow {
         signal: options.signal,
         runId,
         scopePath: [],
+        registerScheduler: undefined,
       });
 
       // Preserve the run dir on failure so session artifacts remain available

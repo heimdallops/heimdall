@@ -105,7 +105,7 @@ export class SwitchNode extends BaseNode<NodeRunCompleted | NodeRunExited | Node
   public override async run(
     options: NodeRunOptions
   ): Promise<NodeRunCompleted | NodeRunExited | NodeRunFailed> {
-    const { ctx, platform, emitter, signal, runId, instancePath } = options;
+    const { ctx, platform, emitter, signal, runId, instancePath, registerScheduler } = options;
 
     if (signal.aborted) {
       return {
@@ -141,6 +141,7 @@ export class SwitchNode extends BaseNode<NodeRunCompleted | NodeRunExited | Node
       signal,
       runId,
       scopePath: [...instancePath.slice(0, -1), `${this.id}[${selected.arm.id}]`],
+      registerScheduler,
     });
 
     if (signal.aborted) {

@@ -17,7 +17,10 @@ import {
   unlockWorktree,
   worktreeHead,
 } from '../../../../../src/core/engine/git.ts';
-import type { ExecutionContext } from '../../../../../src/core/engine/nodes/base.ts';
+import type {
+  ExecutionContext,
+  NodeRunOptions,
+} from '../../../../../src/core/engine/nodes/base.ts';
 import { BashNode } from '../../../../../src/core/engine/nodes/bash.ts';
 import { WorktreeNode } from '../../../../../src/core/engine/nodes/worktree.ts';
 import { runScheduler } from '../../../../../src/core/engine/scheduler.ts';
@@ -46,6 +49,7 @@ const run = (
     emitter: createEngineEmitter(),
     signal: new AbortController().signal,
     registerCleanup: () => undefined,
+    registerScheduler: () => undefined,
     runId: 'run-1',
     instancePath: ['wt'],
   });
@@ -263,6 +267,7 @@ describe('WorktreeNode', () => {
         emitter,
         signal: AbortSignal.abort(),
         registerCleanup: () => undefined,
+        registerScheduler: () => undefined,
         runId: 'run-1',
         instancePath: ['wt'],
       });
@@ -278,12 +283,13 @@ describe('WorktreeNode', () => {
     });
   });
 
-  describe('when git fails during cleanup', () => {
+  describe('once the worktree is provisioned', () => {
     const worktreePath = '/tmp/worktrees/cleanup';
 
     /** Runs the node past provisioning and its body, recording the worktree events it fires. */
     const runProvisioned = async (
-      flags: Record<string, unknown> = {}
+      flags: Record<string, unknown> = {},
+      registerScheduler: NodeRunOptions['registerScheduler'] = () => undefined
     ): Promise<{
       outcome: unknown;
       events: string[];
@@ -314,6 +320,7 @@ describe('WorktreeNode', () => {
         emitter,
         signal: new AbortController().signal,
         registerCleanup: () => undefined,
+        registerScheduler,
         runId: 'run-1',
         instancePath: ['wt'],
       });
@@ -336,6 +343,14 @@ describe('WorktreeNode', () => {
 
     afterEach(() => {
       vi.resetAllMocks();
+    });
+
+    it('passes its scheduler registrar to the body scheduler', async () => {
+      const registerScheduler = vi.fn<NodeRunOptions['registerScheduler']>();
+
+      await runProvisioned({}, registerScheduler);
+
+      expect(vi.mocked(runScheduler).mock.calls[0]?.[2].registerScheduler).toBe(registerScheduler);
     });
 
     describe('after the body succeeds', () => {

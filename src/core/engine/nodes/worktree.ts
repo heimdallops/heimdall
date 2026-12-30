@@ -139,7 +139,7 @@ export class WorktreeNode extends BaseNode<NodeRunCompleted | NodeRunExited | No
   public override async run(
     options: NodeRunOptions
   ): Promise<NodeRunCompleted | NodeRunExited | NodeRunFailed> {
-    const { ctx, platform, emitter, signal, runId, instancePath } = options;
+    const { ctx, platform, emitter, signal, runId, instancePath, registerScheduler } = options;
 
     if (signal.aborted) {
       return {
@@ -190,6 +190,7 @@ export class WorktreeNode extends BaseNode<NodeRunCompleted | NodeRunExited | No
       signal,
       runId,
       scopePath: instancePath,
+      registerScheduler,
     });
 
     if (signal.aborted) {
