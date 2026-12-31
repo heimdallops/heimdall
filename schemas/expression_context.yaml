@@ -12,6 +12,8 @@ description: |-
   - At an active site, `self` holds `needs` plus the node type's own attributes, never `nodes`.
   - At a checkpoint, `self` holds `needs`, the node type's own attributes, and the body's latest
     results as `nodes`.
+
+  Functions Heimdall adds to CEL are callable in every expression — see `functions` below.
 type: object
 properties:
   inputs:
@@ -138,3 +140,15 @@ $defs:
           $ref: results/node_result_union.yaml
     required:
       - needs
+  functions:
+    title: Functions Heimdall adds to CEL, keyed by function name
+    description: >-
+      A catalogue, not a value an expression can reference. Each entry documents one function:
+      its title gives the signature and its description what it returns.
+    properties:
+      rootError:
+        title: 'rootError(error): error'
+        description: >-
+          Returns the innermost level of an error's `cause` chain, which is the error itself when
+          it has no cause. Takes an error as a try node exposes it — see `error` in
+          `schemas/try_node.yaml`.

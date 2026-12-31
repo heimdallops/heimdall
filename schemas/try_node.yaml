@@ -1,0 +1,184 @@
+$schema: 'https://json-schema.org/draft/2020-12/schema'
+description: |-
+  Runs a try body, then a catch body when the try body fails, then a finally body whatever
+  happened, so a failing node does not have to fail the workflow. At least one of catch or
+  finally is required.
+
+  - The try body completes: catch does not run and the node completes.
+  - The try body fails and there is a catch body: catch runs. The node completes when the catch
+    body completes and fails when it fails.
+  - The try body fails and there is no catch body: the node fails.
+
+  Catch handles one thing: a node in the try body failing. When the try body stops for any other
+  reason, catch does not run. Finally runs in every case.
+allOf:
+  - $ref: node.yaml
+  - type: object
+    properties:
+      retries:
+        not: {}
+        description: >-
+          Not supported on a try node. Set retries on the nodes inside it.
+      timeout:
+        description: >-
+          Covers the try and catch bodies together. The finally body is not counted and has no
+          time bound of its own; it still runs after the node times out.
+      try:
+        type: array
+        title: Nodes run first
+        description: |-
+          A failure of any node in this list is what the catch body handles. A body node reads
+          this try node as `scopes.<try_id>` — see `scope_entry` in
+          `schemas/expression_context.yaml`.
+        items:
+          $ref: node_union.yaml
+        minItems: 1
+      catch:
+        type: array
+        title: Nodes run when the try body fails
+        description: |-
+          A body node reads the failure as `scopes.<try_id>.error` — see `catch_scope_entry`
+          below. Results of try body nodes are not readable here.
+        items:
+          $ref: node_union.yaml
+        minItems: 1
+        examples:
+          - - id: report
+              env:
+                FAILED_NODE: ${{ scopes.build.error.node_id }}
+                REASON: ${{ rootError(scopes.build.error).message }}
+              bash: >-
+                printf 'node %s failed, %s\n' "$FAILED_NODE" "$REASON" >&2
+      finally:
+        type: array
+        title: Nodes run last, however the node ends
+        description: |-
+          Runs once the try and catch bodies have stopped, whatever stopped them. Cancelling the
+          run does not interrupt it and the node's timeout does not bound it. It does not run
+          when the try node itself never starts.
+
+          A body node reads this try node as `scopes.<try_id>` — see `scope_entry` in
+          `schemas/expression_context.yaml`. Neither the caught error nor the results of try and
+          catch body nodes are readable here, and nothing outside this list can read the results
+          of the nodes in it, the try node's own outputs included.
+
+          A finally body can fail the node but cannot exit the workflow. A workflow with a node
+          anywhere inside this list that could exit it is rejected at validation. When the body
+          fails:
+
+          - after a try node that would otherwise have completed, the node fails;
+          - after a try node that had already failed, the original failure is kept;
+          - after the node was stopped from outside, the failure is dropped.
+        items:
+          allOf:
+            - $ref: node_union.yaml
+            - title: Not a node that can exit the workflow
+              not:
+                anyOf:
+                  - required:
+                      - exit
+                  - properties:
+                      approval:
+                        properties:
+                          exit_on_no:
+                            const: true
+                        required:
+                          - exit_on_no
+                    required:
+                      - approval
+        minItems: 1
+      outputs:
+        type: object
+        title: Values exposed to downstream nodes after the node completes
+        description: |-
+          Each key becomes a field read downstream as `self.needs.<try_id>.output.<key>`.
+          Values are CEL expressions evaluated at a checkpoint once the try body, and the catch
+          body when it ran, have completed — see `schemas/expression_context.yaml` and
+          `try_self_at_checkpoint` below. Evaluated before the finally body runs, and not
+          evaluated when the node fails.
+        propertyNames:
+          not:
+            enum:
+              - __proto__
+              - constructor
+              - prototype
+        additionalProperties:
+          type: string
+          description: A CEL expression. Guard a node that may not have run with has().
+          examples:
+            - 'self.caught ? self.nodes.recover.output : self.nodes.build.output'
+            - "self.caught ? rootError(self.error).message : ''"
+    required:
+      - try
+    anyOf:
+      - required:
+          - catch
+      - required:
+          - finally
+unevaluatedProperties: false
+$defs:
+  error:
+    type: object
+    title: A failure, as an expression reads it
+    description: |-
+      A chain: each level describes one failure, and `cause` holds the failure underneath it.
+      The outermost level is rarely the underlying reason; follow `cause`, or take the innermost
+      level with `rootError` — see `functions` in `schemas/expression_context.yaml`.
+
+      Only `message` is present at every level. Reading an absent member fails the expression.
+    properties:
+      message:
+        type: string
+        title: What went wrong at this level
+        description: >-
+          Passed through unfiltered from whatever failed, so treat it as untrusted text wherever
+          it is used.
+      code:
+        type: string
+        title: Stable identifier of the kind of failure
+        description: Present only on errors raised by the engine or the platform.
+      node_id:
+        $ref: 'node.yaml#/$defs/node_id'
+        title: Id of the node this level's failure belongs to
+        description: Present only on errors the engine attributes to a node.
+      cause:
+        $ref: '#/$defs/error'
+        title: The failure underneath this one
+        description: Absent at the innermost level.
+    required:
+      - message
+  catch_scope_entry:
+    title: What this try node exposes to the nodes inside its catch body, keyed by its own id
+    description: >-
+      Everything a scope entry carries — see `schemas/expression_context.yaml` — plus the failure
+      being handled. Nodes in the try and finally bodies get the plain scope entry, without
+      `error`.
+    allOf:
+      - $ref: 'expression_context.yaml#/$defs/scope_entry'
+      - type: object
+        properties:
+          error:
+            $ref: '#/$defs/error'
+            title: The try body failure the catch body is handling
+        required:
+          - error
+  try_self_at_checkpoint:
+    title: What self carries at this try node's outputs expressions
+    description: >-
+      Everything a checkpoint binds — see `schemas/expression_context.yaml` — plus whether a
+      failure was caught. Here `self.nodes` holds every node that completed in the try body or the
+      catch body, including try body nodes that completed before the failure that was caught.
+      Finally body nodes are never in it.
+    allOf:
+      - $ref: 'expression_context.yaml#/$defs/self_at_checkpoint'
+      - type: object
+        properties:
+          caught:
+            type: boolean
+            title: Whether the try body failed and the catch body handled it
+          error:
+            $ref: '#/$defs/error'
+            title: The failure that was caught
+            description: Absent when caught is false, so read it only behind `self.caught`.
+        required:
+          - caught

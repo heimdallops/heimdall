@@ -10,3 +10,4 @@ anyOf:
   - $ref: loop_node_result.yaml
   - $ref: worktree_node_result.yaml
   - $ref: switch_node_result.yaml
+  - $ref: try_node_result.yaml
