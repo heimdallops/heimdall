@@ -268,6 +268,36 @@ nodes:
       expect(resultsOf(outcome, 'tail')).toHaveLength(3);
       expect(outcome.started).not.toContain('skipped_work');
     }, 20_000);
+
+    it('ends only the finally body on a break in finally, leaving the try node completed', async () => {
+      const yaml = `
+name: break-in-finally
+nodes:
+  - id: tc
+    try:
+      - id: work
+        bash: printf done > "$HEIMDALL_OUTPUT"
+    finally:
+      - id: stop
+        break: null
+      - id: skipped_tidy
+        depends_on: [stop]
+        bash: 'true'
+    outputs:
+      v: self.nodes.work.output
+  - id: after
+    depends_on: [tc]
+    bash: printf '%s' "\${{ self.needs.tc.output.v }}" > "$HEIMDALL_OUTPUT"
+`;
+
+      const outcome = await runWorkflow(yaml);
+
+      expect(outcome.result.success).toBe(true);
+      expect(outputsOf(outcome, 'after')).toEqual(['done']);
+      expect(outcome.started).toContain('stop');
+      expect(outcome.started).not.toContain('skipped_tidy');
+      expect(outcome.cleanupFailed.size).toBe(0);
+    }, 10_000);
   });
 
   describe('cancellation', () => {

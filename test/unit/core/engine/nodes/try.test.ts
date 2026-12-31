@@ -221,15 +221,12 @@ describe('TryNode', () => {
       }).toThrow("Node 'stop' has type 'ExitNode' which is not allowed here");
     });
 
-    it.each([
-      ['exit', { id: 'stop', exit: {} }, 'ExitNode'],
-      ['break', { id: 'stop', break: null }, 'BreakNode'],
-    ])('rejects %s as a direct member of the finally body', (_type, stop, className) => {
-      const node = parseBodies({ finally: [stop] });
+    it('rejects exit as a direct member of the finally body', () => {
+      const node = parseBodies({ finally: [{ id: 'stop', exit: {} }] });
 
       expect(() => {
         node.validate();
-      }).toThrow(`Node 'stop' has type '${className}' which is not allowed here`);
+      }).toThrow("Node 'stop' has type 'ExitNode' which is not allowed here");
     });
 
     it.each(['try', 'catch'])('accepts exit and break in the %s body', (segment) => {
@@ -902,6 +899,28 @@ describe('TryNode', () => {
       await run.outcome;
 
       await expect(runCleanups(run.cleanups)).rejects.toMatchObject(expected);
+    });
+
+    it('rejects on a finally body failure even when a finally body break arrives after it', async () => {
+      const held = Promise.withResolvers<NodeRunResult>();
+      const stop = new StubNode({ id: 'stop' }, () => held.promise);
+      const run = startTry(
+        makeTry({
+          tryNodes: [new StubNode({ id: 'x' })],
+          finallyNodes: [new StubNode({ id: 'f' }, failing()), stop],
+        })
+      );
+      await run.outcome;
+
+      const cleaning = runCleanups(run.cleanups);
+      await new Promise(setImmediate);
+      expect(stop.runs).toHaveLength(1);
+      held.resolve({ status: 'break' });
+
+      await expect(cleaning).rejects.toMatchObject({
+        code: 'ENGINE_TRY_FINALLY_FAILED',
+        cause: { nodeId: 'f' },
+      });
     });
 
     it('waits for the finally body before settling the cleanup', async () => {

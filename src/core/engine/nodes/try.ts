@@ -19,7 +19,6 @@ import type {
   ScopeEntryBase,
 } from './base.ts';
 import { BaseNode } from './base.ts';
-import { BreakNode } from './break.ts';
 import { ExitNode } from './exit.ts';
 import { nodeRegistry } from './registry.ts';
 
@@ -89,7 +88,7 @@ export class TryNode extends BaseNode<NodeRunCompleted | NodeRunExited | NodeRun
   }
 
   public override validate(): void {
-    validateNoNodeTypes(this.finallyNodes ?? [], [ExitNode, BreakNode]);
+    validateNoNodeTypes(this.finallyNodes ?? [], [ExitNode]);
 
     for (const bodyNodes of this.bodies()) {
       validateBody(bodyNodes);
@@ -212,7 +211,7 @@ export class TryNode extends BaseNode<NodeRunCompleted | NodeRunExited | NodeRun
       throw this.error(`Finally body exited${reason}`, 'ENGINE_TRY_FINALLY_FAILED', body.failure);
     }
 
-    if (body.outcome !== 'completed' || !body.success) {
+    if (!body.success) {
       throw this.error('Finally body failed', 'ENGINE_TRY_FINALLY_FAILED', body.failure);
     }
   }
