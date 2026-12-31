@@ -414,12 +414,13 @@ nodes:
   });
 
   // -------------------------------------------------------------------------
-  // SIGINT / SIGTERM
+  // SIGINT / SIGTERM / SIGHUP
   // -------------------------------------------------------------------------
 
   describe('signals during a running bash node', { timeout: 20_000 }, () => {
     interface StartedRun {
       readonly send: (signal: NodeJS.Signals) => void;
+      readonly sendToGroup: (signal: NodeJS.Signals) => void;
       readonly closeReader: (stream: 'stdout' | 'stderr') => void;
       readonly exited: Promise<unknown[]>;
       readonly result: Promise<{
@@ -437,25 +438,44 @@ nodes:
       kill?.();
     });
 
-    // The node creates readyPath once it is set up, so a signal cannot arrive too early.
+    // Each node creates its readyPath once it is set up, so a signal cannot arrive too early.
     const startRun = async (
       script: (readyPath: string) => string,
-      { entryPath = cliPath, flags = [] as string[] } = {}
+      {
+        entryPath = cliPath,
+        flags = [] as string[],
+        detached = false,
+        secondScript = undefined as ((readyPath: string) => string) | undefined,
+      } = {}
     ): Promise<StartedRun> => {
       const readyPath = join(tmpDir, 'ready');
+      const steps = [{ id: 'long_step', script, readyPath }];
+
+      if (secondScript) {
+        steps.push({
+          id: 'second_step',
+          script: secondScript,
+          readyPath: join(tmpDir, 'second-ready'),
+        });
+      }
+
+      const nodes = steps.map(
+        (step) => `  - id: ${step.id}
+    bash: |
+      ${step.script(step.readyPath)}
+`
+      );
       const filePath = await writeWorkflow(
         'workflow.yaml',
         `
 name: signalled-workflow
 nodes:
-  - id: long_step
-    bash: |
-      ${script(readyPath)}
-`.trimStart()
+${nodes.join('')}`.trimStart()
       );
 
       const subprocess = execa('node', [entryPath, 'run', ...flags, filePath], {
         cwd: tmpDir,
+        detached,
         reject: false,
       });
       kill = (): void => {
@@ -469,7 +489,7 @@ nodes:
 
       await vi.waitFor(
         () => {
-          expect(existsSync(readyPath)).toBe(true);
+          expect(steps.filter((step) => !existsSync(step.readyPath))).toEqual([]);
         },
         { timeout: 10_000 }
       );
@@ -487,6 +507,10 @@ nodes:
         send: (signal): void => {
           subprocess.kill(signal);
         },
+        // Needs `detached`, which makes the CLI the leader of its own group.
+        sendToGroup: (signal): void => {
+          process.kill(-subprocess.pid!, signal);
+        },
         closeReader: (stream): void => {
           subprocess[stream].destroy();
         },
@@ -501,10 +525,9 @@ nodes:
       };
     };
 
-    it.each(['SIGINT', 'SIGTERM'] as const)(
+    it.each(['SIGINT', 'SIGTERM', 'SIGHUP'] as const)(
       'reports the run as cancelled and exits 2 on the first %s',
       async (first) => {
-        // macOS bash forks the last command; an orphaned sleep would hold the output pipes open.
         const started = await startRun((ready) => `touch '${ready}'; exec sleep 30`);
 
         started.send(first);
@@ -542,7 +565,7 @@ nodes:
       }
     );
 
-    // Ignores SIGTERM, so the run stays unsettled until execa sends SIGKILL 5 s after the abort.
+    // Ignores SIGTERM, so the run stays unsettled until bash is sent SIGKILL 5 s after the abort.
     const unstoppableScript = (ready: string): string =>
       `trap '' TERM; touch '${ready}'; while [ -e '${ready}' ]; do sleep 0.1; done`;
 
@@ -558,14 +581,107 @@ nodes:
         await delay(20);
         started.send(second);
         await started.exited;
-        // The orphaned node holds the output pipes open until readyPath is removed.
-        await rm(started.readyPath);
         const result = await started.result;
 
         expect(result.exitCode).toBe(exitCode);
         expect(result.stderr).toContain('Force quit: cleanup was skipped.');
       }
     );
+
+    describe('process groups', { skip: process.platform === 'win32' }, () => {
+      let stepPids: number[];
+
+      const isAlive = (pid: number): boolean => {
+        try {
+          process.kill(pid, 0);
+
+          return true;
+        } catch {
+          return false;
+        }
+      };
+
+      beforeEach(() => {
+        stepPids = [];
+      });
+
+      afterEach(() => {
+        for (const pid of stepPids.filter(isAlive)) {
+          process.kill(pid, 'SIGKILL');
+        }
+      });
+
+      it("does not deliver a signal sent to the CLI's process group to a running step", async () => {
+        const interruptedPath = join(tmpDir, 'interrupted');
+        const terminatedPath = join(tmpDir, 'terminated');
+        const started = await startRun(
+          (ready) =>
+            `trap "touch '${interruptedPath}'" INT; trap "touch '${terminatedPath}'; exit" TERM; touch '${ready}'; while [ -e '${ready}' ]; do sleep 0.1; done`,
+          { detached: true }
+        );
+
+        started.sendToGroup('SIGINT');
+        const result = await started.result;
+
+        expect(result.exitCode).toBe(2);
+        expect(existsSync(interruptedPath)).toBe(false);
+        expect(existsSync(terminatedPath)).toBe(true);
+      });
+
+      it("kills every running step's bash and background child on force quit", async () => {
+        const pidsPaths = [join(tmpDir, 'pids'), join(tmpDir, 'second-pids')] as const;
+        // The child inherits the ignored SIGTERM, so only SIGKILL stops it.
+        const script =
+          (pidsPath: string) =>
+          (ready: string): string =>
+            `trap '' TERM; sleep 30 >/dev/null 2>&1 & echo "$$ $!" > '${pidsPath}'; touch '${ready}'; wait`;
+        const started = await startRun(script(pidsPaths[0]), {
+          secondScript: script(pidsPaths[1]),
+        });
+        stepPids = pidsPaths.flatMap((path) =>
+          readFileSync(path, 'utf8').trim().split(' ').map(Number)
+        );
+
+        started.send('SIGINT');
+        await started.waitForStderr('Press Ctrl-C again to force quit.');
+        started.send('SIGINT');
+        const [exitCode] = await started.exited;
+
+        expect(exitCode).toBe(130);
+        // A killed process stays visible until it is reaped.
+        await vi.waitFor(() => {
+          expect(stepPids.filter(isAlive)).toEqual([]);
+        });
+      });
+    });
+
+    it.each(['SIGHUP', 'SIGINT'] as const)(
+      'lets cleanup finish when SIGHUP arrives while cancelling after %s',
+      async (first) => {
+        const cleanedUpPath = join(tmpDir, 'cleaned-up');
+        const started = await startRun(slowCleanupScript(cleanedUpPath));
+
+        started.send(first);
+        await started.waitForStderr('Press Ctrl-C again to force quit.');
+        started.send('SIGHUP');
+        const result = await started.result;
+
+        expect(result.exitCode).toBe(2);
+        expect(result.stderr).not.toContain('Force quit');
+        expect(existsSync(cleanedUpPath)).toBe(true);
+      }
+    );
+
+    it('force quits with exit 130 on SIGINT after SIGHUP', async () => {
+      const started = await startRun(unstoppableScript);
+
+      started.send('SIGHUP');
+      await started.waitForStderr('Press Ctrl-C again to force quit.');
+      started.send('SIGINT');
+      const [exitCode] = await started.exited;
+
+      expect(exitCode).toBe(130);
+    });
 
     describe('through the npm entry', () => {
       const { bin } = JSON.parse(readFileSync(resolve(process.cwd(), 'package.json'), 'utf8')) as {
@@ -623,8 +739,6 @@ nodes:
         await delay(20);
         started.send('SIGTERM');
         const [exitCode] = await started.exited;
-        // The orphaned node holds the output pipes open until readyPath is removed.
-        await rm(started.readyPath);
         const result = await started.result;
 
         expect(exitCode).toBe(143);

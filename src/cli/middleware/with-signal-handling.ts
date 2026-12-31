@@ -1,31 +1,42 @@
 import { CliError, EXIT_CODE } from '../../errors/cli-error.ts';
 import type { CliContext } from '../context.ts';
 
+type HandledSignal = 'SIGINT' | 'SIGTERM' | 'SIGHUP';
+
+const handledSignals: readonly HandledSignal[] =
+  process.platform === 'win32' ? ['SIGINT', 'SIGTERM'] : ['SIGINT', 'SIGTERM', 'SIGHUP'];
+
 let repeatSignalGraceMs = 0;
 
-/** Sets how long after the first signal a single repeat of it is ignored; 0 ignores none. */
+/** Sets how long after a first SIGINT or SIGTERM a single repeat of it is ignored; 0 ignores none. */
 export const setRepeatSignalGrace = (graceMs: number): void => {
   repeatSignalGraceMs = graceMs;
 };
 
-/** A second signal exits the process without waiting for `run` to settle, except for one repeat of the first within the repeat-signal grace. */
+/** While cancelling, SIGINT or SIGTERM exits without waiting for `run` to settle, except for one repeat of the first signal within the repeat-signal grace; SIGHUP is ignored. */
 export const withSignalHandling = async <T>(
   context: CliContext,
   run: (signal: AbortSignal) => T | Promise<T>
 ): Promise<T> => {
   const controller = new AbortController();
-  let firstSignal: NodeJS.Signals | undefined;
+  let firstSignal: HandledSignal | undefined;
   let firstSignalAt = 0;
   let repeatIgnored = false;
 
-  const ignoreBrokenPipe = (error: NodeJS.ErrnoException): void => {
-    if (error.code !== 'EPIPE') {
+  const ignoreClosedOutput = (error: NodeJS.ErrnoException): void => {
+    // Writing to a terminal that has hung up fails with EIO.
+    if (error.code !== 'EPIPE' && error.code !== 'EIO') {
       throw error;
     }
   };
 
-  const onSignal = (signal: NodeJS.Signals): void => {
+  const onSignal = (signal: HandledSignal): void => {
     if (controller.signal.aborted) {
+      // Closing a terminal can deliver SIGHUP more than once.
+      if (signal === 'SIGHUP') {
+        return;
+      }
+
       if (
         !repeatIgnored &&
         signal === firstSignal &&
@@ -37,19 +48,20 @@ export const withSignalHandling = async <T>(
       }
 
       context.printer.warn('Force quit: cleanup was skipped.');
-      process.exit(signal === 'SIGINT' ? EXIT_CODE.SIGINT : EXIT_CODE.SIGTERM);
+      process.exit(EXIT_CODE[signal]);
     }
 
     firstSignal = signal;
     firstSignalAt = performance.now();
-    context.stdout.on('error', ignoreBrokenPipe);
-    context.stderr.on('error', ignoreBrokenPipe);
+    context.stdout.on('error', ignoreClosedOutput);
+    context.stderr.on('error', ignoreClosedOutput);
     context.printer.info('Cancelling run. Press Ctrl-C again to force quit.');
     controller.abort();
   };
 
-  process.on('SIGINT', onSignal);
-  process.on('SIGTERM', onSignal);
+  for (const signal of handledSignals) {
+    process.on(signal, onSignal);
+  }
 
   try {
     return await run(controller.signal);
@@ -65,8 +77,9 @@ export const withSignalHandling = async <T>(
     throw error;
   } finally {
     if (!controller.signal.aborted) {
-      process.removeListener('SIGINT', onSignal);
-      process.removeListener('SIGTERM', onSignal);
+      for (const signal of handledSignals) {
+        process.removeListener(signal, onSignal);
+      }
     }
   }
 };

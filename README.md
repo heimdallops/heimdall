@@ -145,6 +145,12 @@ heimdall run deploy.yaml --json
 | `130` | Force quit by a second signal (SIGINT) — cleanup skipped                                                     |
 | `143` | Force quit by a second signal (SIGTERM) — cleanup skipped                                                    |
 
+**Cancelling a run**
+
+Ctrl-C or SIGTERM cancels the run, as does closing the terminal on Linux and macOS: Heimdall stops the running steps, runs cleanup and exits `2`. A second Ctrl-C or SIGTERM force quits without cleanup.
+
+On Linux and macOS, a cancelled `bash` step and the processes it started receive SIGTERM; if the step is still running 5 seconds later, all of them are killed. On Windows, only bash itself is stopped. `bash` steps cannot read from the terminal, so use an approval gate for human input.
+
 **Workflow YAML**
 
 A minimal workflow requires `name` and at least one node:
