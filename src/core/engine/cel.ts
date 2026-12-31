@@ -1,4 +1,4 @@
-import { evaluate } from '@marcbachmann/cel-js';
+import { Environment } from '@marcbachmann/cel-js';
 
 import { EngineError } from './errors.ts';
 
@@ -68,9 +68,34 @@ const bigintReplacer = (_key: string, value: unknown): unknown => {
     : value.toString();
 };
 
+const isPlainObject = (value: unknown): value is Record<string, unknown> => {
+  if (value === null || typeof value !== 'object') {
+    return false;
+  }
+
+  const prototype: unknown = Object.getPrototypeOf(value);
+
+  return prototype === null || prototype === Object.prototype;
+};
+
+const rootError = (error: Record<string, unknown>): Record<string, unknown> => {
+  let current = error;
+
+  while (isPlainObject(current['cause'])) {
+    current = current['cause'];
+  }
+
+  return current;
+};
+
+const environment = new Environment({ unlistedVariablesAreDyn: true }).registerFunction(
+  'rootError(map): map',
+  rootError
+);
+
 const evalCelWithContext = (expr: string, celContext: Record<string, unknown>): unknown => {
   try {
-    return evaluate(expr, celContext) as unknown;
+    return environment.evaluate(expr, celContext) as unknown;
   } catch (error) {
     throw new EngineError('CEL evaluation failed', 'ENGINE_CEL_ERROR', { cause: error });
   }

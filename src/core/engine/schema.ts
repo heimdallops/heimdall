@@ -287,6 +287,16 @@ export const SwitchNodeSchema = BaseNodeSchema.extend({
     }),
 });
 
+export const TryNodeSchema = BaseNodeSchema.extend({
+  retries: unsupportedRetries('try'),
+  try: z.array(NodeSchema).min(1),
+  catch: z.array(NodeSchema).min(1).optional(),
+  finally: z.array(NodeSchema).min(1).optional(),
+  outputs: OutputsSchema.optional(),
+}).refine((data) => data.catch !== undefined || data.finally !== undefined, {
+  message: 'a try node must specify at least one of: catch, finally',
+});
+
 export type BashNode = z.infer<typeof BashNodeSchema>;
 export type AgenticBaseNode = z.infer<typeof AgenticBaseNodeSchema>;
 export type AgentNode = z.infer<typeof AgentNodeSchema>;
