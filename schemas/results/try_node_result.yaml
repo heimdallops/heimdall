@@ -1,0 +1,37 @@
+$schema: 'https://json-schema.org/draft/2020-12/schema'
+description: >-
+  Output of a try_node. A downstream node that declares this one reads it as
+  `self.needs.<try_id>.<property>` — see `schemas/expression_context.yaml`. A try node that fails
+  produces no result.
+type: object
+properties:
+  caught:
+    type: boolean
+    title: Whether the try body failed and the catch body handled it
+    description: False when the try body did not fail.
+  error:
+    $ref: '../try_node.yaml#/$defs/error'
+    title: The failure that was caught
+    description: >-
+      Absent when caught is false, so guard a reference to it with `has()` or on caught.
+  output:
+    type: object
+    title: Resolved values declared in the try node's outputs map
+    description: >-
+      Each key is a name declared under outputs; its value is the result of evaluating the
+      corresponding CEL expression after the try body, and the catch body when it ran, completed.
+    additionalProperties: true
+required:
+  - caught
+  - output
+if:
+  properties:
+    caught:
+      const: true
+then:
+  required:
+    - error
+else:
+  not:
+    required:
+      - error
