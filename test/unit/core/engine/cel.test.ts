@@ -171,6 +171,38 @@ describe('evalCel', () => {
   });
 });
 
+describe('rootError', () => {
+  const root = { message: 'exit 3', code: 'ENGINE_BASH_NONZERO_EXIT', node_id: 'x' };
+  const chain = { message: 'top', cause: { message: 'middle', cause: root } };
+
+  it('returns the innermost level of a nested chain', () => {
+    expect(evalCel('rootError(failure)', makeCtx({ failure: chain }))).toEqual(root);
+  });
+
+  it('returns its argument when there is no cause', () => {
+    expect(evalCel('rootError(failure)', makeCtx({ failure: root }))).toEqual(root);
+  });
+
+  it.each([
+    ['null', null],
+    ['a string', 'disk full'],
+    ['a list', ['x']],
+  ])('returns the enclosing map when cause is %s', (_label, cause) => {
+    const failure = { message: 'top', cause };
+
+    expect(evalCel('rootError(failure)', makeCtx({ failure }))).toEqual(failure);
+  });
+
+  it.each(['"boom"', '1', 'null', '[{"message": "a"}]'])(
+    'fails with ENGINE_CEL_ERROR when given %s instead of a map',
+    (argument) => {
+      expect(() => evalCel(`rootError(${argument})`, makeCtx())).toThrow(
+        expect.objectContaining({ code: 'ENGINE_CEL_ERROR' }) as Error
+      );
+    }
+  );
+});
+
 describe('sanitize (via evalCel / interpolate)', () => {
   describe('Map → plain object conversion', () => {
     it('exposes Map string keys as accessible fields in CEL', () => {

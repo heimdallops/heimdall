@@ -105,6 +105,13 @@ export type SwitchRoutedEvent =
   | { nodeId: string; nodeName: string; matched: true; case: string; index: number }
   | { nodeId: string; nodeName: string; matched: false };
 
+/** Emitted only when a catch body is about to handle a try-body failure. */
+export interface TryCaughtEvent {
+  nodeId: string;
+  nodeName: string;
+  error: unknown;
+}
+
 export interface EngineEventMap {
   node_started: [NodeStartedEvent];
   node_completed: [NodeCompletedEvent];
@@ -121,6 +128,7 @@ export interface EngineEventMap {
   worktree_preserved: [WorktreePreservedEvent];
   worktree_cleanup_failed: [WorktreeCleanupFailedEvent];
   switch_routed: [SwitchRoutedEvent];
+  try_caught: [TryCaughtEvent];
 }
 
 export interface EngineEmitter extends EventEmitter {

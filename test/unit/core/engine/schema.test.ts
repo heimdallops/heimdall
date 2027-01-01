@@ -11,6 +11,7 @@ import {
   NodeSchema,
   PromptNodeSchema,
   SwitchNodeSchema,
+  TryNodeSchema,
   WorkflowDefinitionSchema,
   WorktreeNodeSchema,
 } from '../../../../src/core/engine/schema.ts';
@@ -351,6 +352,52 @@ it('rejects retries on a switch node, pointing the author at the nodes inside it
       message: 'retries is not supported on a switch node; set retries on the nodes inside it',
     },
   ]);
+});
+
+describe('TryNodeSchema', () => {
+  const body = [{ id: 's', bash: 'true' }];
+  const parse = (fields: object): ReturnType<typeof TryNodeSchema.safeParse> =>
+    TryNodeSchema.safeParse({ id: 't', ...fields });
+
+  it.each<[string, object]>([
+    ['catch', { try: body, catch: body }],
+    ['finally', { try: body, finally: body }],
+    ['catch, finally and outputs', { try: body, catch: body, finally: body, outputs: { v: '1' } }],
+  ])('accepts a try body with %s as top-level siblings', (_label, fields) => {
+    expect(parse(fields).success).toBe(true);
+  });
+
+  it('rejects a try body with neither catch nor finally', () => {
+    const result = parse({ try: body });
+
+    expect(result.error?.issues).toMatchObject([
+      { message: 'a try node must specify at least one of: catch, finally' },
+    ]);
+  });
+
+  it.each<[string, object, string]>([
+    ['an empty try body', { try: [], catch: body }, 'try'],
+    ['an empty catch body', { try: body, catch: [] }, 'catch'],
+    ['an empty finally body', { try: body, finally: [] }, 'finally'],
+    ['a try body wrapped in an object', { try: { nodes: body }, catch: body }, 'try'],
+    ['a catch body wrapped in an object', { try: body, catch: { nodes: body } }, 'catch'],
+  ])('rejects %s', (_label, fields, key) => {
+    const result = parse(fields);
+
+    expect(result.success).toBe(false);
+    expect(result.error?.issues.map((issue) => issue.path.join('.'))).toEqual([key]);
+  });
+
+  it('rejects retries, pointing the author at the nodes inside it', () => {
+    const result = parse({ retries: { max_attempts: 1 }, try: body, catch: body });
+
+    expect(result.error?.issues).toMatchObject([
+      {
+        path: ['retries'],
+        message: 'retries is not supported on a try node; set retries on the nodes inside it',
+      },
+    ]);
+  });
 });
 
 describe('SwitchNodeSchema', () => {
@@ -705,6 +752,12 @@ describe('outputs keys the expression sanitizer drops', () => {
       'switch.outputs',
     ],
     [
+      'a try node',
+      (outputs): ReturnType<Validate> =>
+        toOutcome(TryNodeSchema.safeParse({ id: 'n', try: body, catch: body, outputs })),
+      'outputs',
+    ],
+    [
       'a switch case entry',
       (outputs): ReturnType<Validate> =>
         toOutcome(
@@ -885,6 +938,13 @@ describe('unknown keys', () => {
         },
         'cleanup_on_fail',
         ['worktree'],
+      ],
+      [
+        'a try node',
+        TryNodeSchema,
+        { id: 't', try: body, catch: body, finaly: body },
+        'finaly',
+        [],
       ],
       [
         'a switch object',

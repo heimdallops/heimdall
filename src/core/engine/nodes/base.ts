@@ -98,7 +98,19 @@ export interface WorktreeScopeEntry extends ScopeEntryBase {
   readonly base_commit: string;
 }
 
-export type ScopeEntry = LoopScopeEntry | WorktreeScopeEntry | ScopeEntryBase;
+/** CEL `error` value; the outermost level is normally the scheduler's wrapper, with the underlying failure down `cause`. */
+export interface CaughtError {
+  readonly message: string;
+  readonly code?: string;
+  readonly node_id?: string;
+  readonly cause?: CaughtError;
+}
+
+export interface CatchScopeEntry extends ScopeEntryBase {
+  readonly error: CaughtError;
+}
+
+export type ScopeEntry = LoopScopeEntry | WorktreeScopeEntry | CatchScopeEntry | ScopeEntryBase;
 
 export type ScopeChain = ReadonlyMap<string, ScopeEntry>;
 
