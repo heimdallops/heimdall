@@ -3,7 +3,7 @@ import { access, mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { ZodError } from 'zod';
 
 import { createEngineEmitter } from '../../../../../src/core/engine/emitter.ts';
@@ -485,7 +485,6 @@ describe('BashNode', () => {
       const node = makeNode({ id: 'n1', bash: 'sleep 30' });
       const controller = new AbortController();
 
-      // Abort immediately after calling run — execa cancels via cancelSignal before sleep finishes
       const runPromise = node.run({
         ctx: makeCtx(),
         runId: 'run-1',
@@ -502,6 +501,53 @@ describe('BashNode', () => {
 
       expect(result.status).toBe('failed');
       expect('result' in result).toBe(false);
+    });
+  });
+
+  describe.skipIf(process.platform === 'win32')('cancellation when the group signal fails', () => {
+    const runAbortedWithFailingKill = async (
+      code: string,
+      assert: (settled: Promise<NodeRunResult>) => Promise<void>
+    ): Promise<void> => {
+      const kill = process.kill.bind(process);
+      const spy = vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+        if (pid < 0) {
+          throw Object.assign(new Error(code), { code });
+        }
+
+        return kill(pid, signal);
+      });
+
+      try {
+        // The script exits on its own, since no signal reaches it.
+        await assert(
+          makeNode({ id: 'n1', bash: 'true' }).run({
+            ctx: makeCtx(),
+            runId: 'run-1',
+            instancePath: ['n1'],
+            emitter,
+            signal: AbortSignal.abort(),
+            registerCleanup: () => undefined,
+            registerScheduler: () => undefined,
+          })
+        );
+
+        expect(spy).toHaveBeenCalledWith(expect.any(Number), 'SIGTERM');
+      } finally {
+        spy.mockRestore();
+      }
+    };
+
+    it.each(['ESRCH', 'EPERM'])('still resolves to status: failed on %s', async (code) => {
+      await runAbortedWithFailingKill(code, async (settled) => {
+        await expect(settled).resolves.toMatchObject({ status: 'failed' });
+      });
+    });
+
+    it('rejects with the error from any other failure, such as EINVAL', async () => {
+      await runAbortedWithFailingKill('EINVAL', async (settled) => {
+        await expect(settled).rejects.toMatchObject({ code: 'EINVAL' });
+      });
     });
   });
 

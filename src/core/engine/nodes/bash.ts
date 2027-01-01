@@ -36,6 +36,66 @@ class OutputFile implements AsyncDisposable {
   }
 }
 
+const FORCE_KILL_DELAY_MS = 5000;
+
+const runningGroups = new Set<number>();
+
+const signalGroup = (groupId: number, signal: NodeJS.Signals): void => {
+  try {
+    process.kill(-groupId, signal);
+  } catch (err) {
+    // ESRCH: the group is gone. EPERM: no process in it may be signalled, e.g. all run as root under sudo.
+    const { code } = err as NodeJS.ErrnoException;
+
+    if (code !== 'ESRCH' && code !== 'EPERM') {
+      throw err;
+    }
+  }
+};
+
+const killRunningGroups = (): void => {
+  for (const groupId of runningGroups) {
+    signalGroup(groupId, 'SIGKILL');
+  }
+};
+
+// A detached group misses the terminal's Ctrl-C and execa's exit cleanup, so both are handled here.
+const waitWithAbortForwarding = async <T>(
+  subprocess: PromiseLike<T>,
+  groupId: number,
+  signal: AbortSignal
+): Promise<T> => {
+  let forceKillTimer: NodeJS.Timeout | undefined;
+  const terminateGroup = (): void => {
+    signalGroup(groupId, 'SIGTERM');
+    forceKillTimer = setTimeout(() => {
+      signalGroup(groupId, 'SIGKILL');
+    }, FORCE_KILL_DELAY_MS).unref();
+  };
+
+  if (runningGroups.size === 0) {
+    process.on('exit', killRunningGroups);
+  }
+
+  runningGroups.add(groupId);
+  signal.addEventListener('abort', terminateGroup, { once: true });
+
+  try {
+    if (signal.aborted) {
+      terminateGroup();
+    }
+
+    return await subprocess;
+  } finally {
+    clearTimeout(forceKillTimer);
+    signal.removeEventListener('abort', terminateGroup);
+    runningGroups.delete(groupId);
+    if (runningGroups.size === 0) {
+      process.removeListener('exit', killRunningGroups);
+    }
+  }
+};
+
 interface BashNodeResult extends Record<string, unknown> {
   output: unknown;
 }
@@ -114,20 +174,35 @@ export class BashNode extends BaseNode<NodeRunCompleted | NodeRunFailed> {
     // Keep the fd open so the script writes and we read via the same handle, avoiding a TOCTOU race on the tmp path.
     await using outputFile = await OutputFile.create();
 
-    const execResult = await execa('bash', ['-c', interpolatedBash], {
+    const ownsGroup = process.platform !== 'win32';
+    const subprocess = execa('bash', ['-c', interpolatedBash], {
       cwd: ctx.cwd,
       env: {
         ...process.env,
         ...interpolatedEnv,
         HEIMDALL_OUTPUT: outputFile.path,
       },
-      cancelSignal: signal,
+      // Bash reruns a TERM trap if a second SIGTERM lands during it, so a detached step gets no cancelSignal.
+      ...(ownsGroup ? { detached: true } : { cancelSignal: signal }),
       reject: false,
       stdout: 'inherit',
       stderr: 'inherit',
     });
+    const execResult =
+      ownsGroup && subprocess.pid !== undefined
+        ? await waitWithAbortForwarding(subprocess, subprocess.pid, signal)
+        : await subprocess;
 
-    // Aborted via cancelSignal — surface a failed result rather than a NodeError since the abort, not the exit code, is the cause.
+    if (ownsGroup && signal.aborted) {
+      return {
+        status: 'failed',
+        error: new NodeError('Bash node cancelled', 'ENGINE_NODE_CANCELLED', this.id, {
+          nodeName: this.name,
+          cause: execResult,
+        }),
+      };
+    }
+
     if (execResult.isCanceled) {
       return { status: 'failed', error: execResult };
     }
